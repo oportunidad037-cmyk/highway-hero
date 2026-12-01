@@ -738,6 +738,7 @@ function publicBase(socket) {
 }
 
 io.on('connection', (socket) => {
+  socket.on('hh:ping', (cb) => { if (typeof cb === 'function') cb(); });   // medir latencia desde ?diag=1
   const ip = String(socket.handshake.headers['x-forwarded-for'] || socket.handshake.address || '').split(',')[0].trim();
   let gameState = null;              // la sala de ESTA conexion (la pantalla la crea; el telefono se une con el codigo)
   stats.connections++;

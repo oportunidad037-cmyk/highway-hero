@@ -1,6 +1,7 @@
 // ============================================================
 // HIGHWAY HERO - Cliente de pantalla (Three.js)
-// Version 3.11 - Listo para publicar: botones tactiles para jugar desde el movil, reconexion, identificador anonimo del navegador, mensajes de servidor lleno
+// Version 3.12 - Movil: resolucion nativa (hasta 1.5x) para que no se vea borroso + diagnostico con ?diag=1 (FPS, estados/s, ping).
+// (v3.11) - Listo para publicar: botones tactiles para jugar desde el movil, reconexion, identificador anonimo del navegador, mensajes de servidor lleno
 // (v3.10) - Jugar con el teclado del ordenador (flechas, espacio = turbo, enter = iniciar/pausa) sin necesidad de QR
 // (v3.0) - Paisajes por tramos: ciudad, litoral, serra y mata, polo industrial y sertao (terreno, mar, lotes, arboles, siluetas y portico de bienvenida)
 // (v2.9) Dano visible en el coche (humo, llamas, grietas, pintura chamuscada) y secuencia de game over (explosion, camara lenta, orbita, mundo en gris)
@@ -4905,7 +4906,8 @@ function applyQuality(level) {
     renderer.shadowMap.type = type;
     scene.traverse((o) => { if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(m => { m.needsUpdate = true; }); } });
   }
-  renderer.setPixelRatio(level >= 3 ? 0.6 : level === 2 ? 0.75 : 1);
+  const base = IS_TOUCH ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;   // movil: pantalla nitida; el gobernador baja la resolucion si no llega a ~40 FPS
+  renderer.setPixelRatio(base * (level >= 3 ? 0.6 : level === 2 ? 0.75 : 1));
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
@@ -4960,7 +4962,7 @@ function updateDiag(now) {
     d.fps = d.frames * k; d.rps = d.recv * k; d.aps = d.applied * k;
     if (d.on && d.el) {
       d.el.textContent = 'FPS ' + d.fps.toFixed(0) + '  |  servidor ' + d.rps.toFixed(0) + '/s  |  aplicados ' + d.aps.toFixed(0) +
-        '/s  |  cola min ' + (d.minQ === 99 ? 0 : d.minQ) + ' (ahora ' + stateQueue.items.length + ')  |  mayor hueco ' + d.maxGap.toFixed(0) + ' ms  |  calidad ' + QUALITY_NAMES[perfGov.level];
+        '/s  |  cola min ' + (d.minQ === 99 ? 0 : d.minQ) + ' (ahora ' + stateQueue.items.length + ')  |  mayor hueco ' + d.maxGap.toFixed(0) + ' ms  |  calidad ' + QUALITY_NAMES[perfGov.level] + '  |  ping ' + (window.hhPing == null ? '-' : window.hhPing) + ' ms';
     }
     d.t0 = now; d.frames = 0; d.recv = 0; d.applied = 0; d.minQ = 99; d.maxGap = 0;
   }
@@ -5739,3 +5741,18 @@ socket.on('disconnect', () => { adToast('Conexion perdida. Reconectando...', 600
 initThree();
 if (IS_TOUCH) applyQuality(1);      // los moviles empiezan con sombras mas ligeras; el gobernador sigue ajustando solo
 animate();
+
+// Diagnostico en cualquier dispositivo: abre la pagina con ?diag=1 (FPS, estados del servidor por segundo, ping)
+try {
+  if (/[?&]diag=1/.test(location.search)) {
+    perfDiag.el = document.createElement('div');
+    perfDiag.el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:200;padding:4px 8px;background:rgba(0,0,0,0.7);' +
+      'color:#9f9;font:11px monospace;pointer-events:none;border-radius:4px;max-width:92vw;';
+    document.body.appendChild(perfDiag.el);
+    perfDiag.on = true;
+    setInterval(() => {
+      const t = performance.now();
+      socket.timeout(3000).emit('hh:ping', (err) => { if (!err) window.hhPing = Math.round(performance.now() - t); });
+    }, 2000);
+  }
+} catch (e) {}
