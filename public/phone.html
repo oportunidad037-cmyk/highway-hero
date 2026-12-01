@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Highway Hero - Control</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      font-family: Arial, sans-serif;
+      background: #1a1a2e;
+      color: #fff;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #status { font-size: 18px; margin-bottom: 20px; color: #0ff; }
+    #wheel {
+      width: 200px; height: 200px;
+      border: 5px solid #0ff;
+      border-radius: 50%;
+      position: relative;
+      margin: 20px;
+    }
+    #wheel .indicator {
+      width: 10px; height: 80px;
+      background: #0ff;
+      position: absolute;
+      top: 10px; left: 50%;
+      transform: translateX(-50%);
+      border-radius: 5px;
+      transition: transform 0.05s;
+    }
+    #nitroBtn {
+      width: 150px; height: 150px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #0ff, #00f);
+      border: 4px solid #fff;
+      font-size: 20px;
+      font-weight: bold;
+      color: #fff;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin: 20px;
+      box-shadow: 0 0 30px #0ff;
+    }
+    #nitroBtn.active {
+      background: radial-gradient(circle, #ff0, #f00);
+      box-shadow: 0 0 50px #f00;
+      transform: scale(0.95);
+    }
+    #startBtn {
+      padding: 20px 60px;
+      font-size: 24px;
+      background: #0f0;
+      color: #000;
+      border: none;
+      border-radius: 10px;
+      font-weight: bold;
+      margin: 20px;
+    }
+    #startBtn:active { background: #0a0; }
+    #pauseBtn {
+      padding: 15px 40px;
+      font-size: 20px;
+      background: #ffaa00;
+      color: #000;
+      border: none;
+      border-radius: 10px;
+      font-weight: bold;
+      margin: 10px;
+    }
+    #pauseBtn:active { background: #cc8800; }
+    #pauseBtn.paused { background: #00aaff; color: #fff; }
+    #calibrateBtn {
+      padding: 12px 30px;
+      font-size: 16px;
+      background: #00cc66;
+      color: #fff;
+      border: 2px solid #fff;
+      border-radius: 10px;
+      font-weight: bold;
+      margin: 10px;
+      cursor: pointer;
+    }
+    #calibrateBtn:active { background: #009944; }
+    #calibrateBtn.calibrated {
+      background: #666;
+      border-color: #888;
+    }
+    #modeScreen { padding: 20px; }
+    #modeScreen h2 { font-size: 22px; margin-bottom: 6px; color: #0ff; }
+    #modeScreen p { font-size: 13px; color: #aaa; margin-bottom: 18px; }
+    .modeBtn {
+      display: block; width: 260px; margin: 12px auto; padding: 18px 10px;
+      font-size: 18px; font-weight: bold; color: #fff; background: #16213e;
+      border: 3px solid #0ff; border-radius: 14px; cursor: pointer;
+    }
+    .modeBtn small { display: block; margin-top: 6px; font-size: 12px; font-weight: normal; color: #9ad; }
+    .modeBtn.last { background: #0b3a4a; box-shadow: 0 0 18px #0ff; }
+    .modeBtn:active { background: #0b3a4a; }
+    #touchControls { display: flex; gap: 24px; margin: 14px 0; justify-content: center; }
+    .steerBtn {
+      width: 120px; height: 120px; border-radius: 24px; font-size: 52px; color: #fff;
+      background: #16213e; border: 4px solid #0ff; display: flex;
+      justify-content: center; align-items: center; touch-action: none;
+    }
+    .steerBtn.down { background: #0b6a7a; box-shadow: 0 0 25px #0ff; transform: scale(0.96); }
+    #changeModeBtn {
+      padding: 8px 18px; font-size: 13px; background: transparent; color: #9ad;
+      border: 1px solid #456; border-radius: 8px; margin: 6px;
+    }
+    #continueBtn {
+      padding: 15px 28px; font-size: 18px; font-weight: bold; color: #001018; margin: 10px;
+      background: linear-gradient(#35e0ff, #00a8d6); border: 2px solid #fff; border-radius: 12px;
+      box-shadow: 0 0 20px rgba(0,220,255,0.5);
+    }
+    #continueBtn:disabled { background: #556; box-shadow: none; color: #ccd; }
+    .hidden { display: none !important; }
+    #calibrationHint {
+      font-size: 12px;
+      color: #888;
+      margin-top: 5px;
+      max-width: 250px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div id="status">Conectando...</div>
+
+  <div id="joinScreen">
+    <p>Esperando conexion...</p>
+  </div>
+
+  <div id="modeScreen" class="hidden">
+    <h2>Elige como jugar</h2>
+    <p>Puedes cambiarlo cuando no estes en carrera</p>
+    <button class="modeBtn" id="modeTiltBtn">📱 Inclinar el telefono<small>Usa el giroscopio como volante</small></button>
+    <button class="modeBtn" id="modeTouchBtn">🎮 Botones tactiles<small>Flechas izquierda y derecha en pantalla</small></button>
+  </div>
+
+  <div id="gameScreen" class="hidden">
+    <div id="tiltControls">
+      <button id="calibrateBtn">CALIBRAR</button>
+      <div id="calibrationHint">Manten el telefono en posicion neutral y pulsa CALIBRAR antes de jugar</div>
+    </div>
+
+    <div id="wheel">
+      <div class="indicator" id="indicator"></div>
+    </div>
+    <div id="touchControls" class="hidden">
+      <div class="steerBtn" id="leftBtn">◀</div>
+      <div class="steerBtn" id="rightBtn">▶</div>
+    </div>
+    <div id="nitroBtn">NITRO</div>
+    <button id="pauseBtn" class="hidden">PAUSA</button>
+    <button id="continueBtn" class="hidden">▶ VER ANUNCIO Y CONTINUAR</button>
+    <button id="startBtn">INICIAR</button>
+    <button id="changeModeBtn">CAMBIAR MODO</button>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="phone.js"></script>
+</body>
+</html>

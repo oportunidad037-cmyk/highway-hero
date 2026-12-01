@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: highway-hero
+    runtime: node
+    plan: free
+    region: oregon          # cambia a "virginia" si tus jugadores estan en Sudamerica (mas cerca)
+    buildCommand: npm install
+    startCommand: node app/index.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: PUBLIC_URL
+        sync: false          # pon aqui tu URL https://xxxx.onrender.com
+      - key: STATS_KEY
+        generateValue: true  # clave para ver /stats?key=...
+      - key: MAX_ROOMS
+        value: 150

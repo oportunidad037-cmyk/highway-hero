@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Highway Hero - Pantalla</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; font-family: Arial, sans-serif; }
+    #hud {
+      position: absolute; top: 20px; left: 20px; color: #fff;
+      text-shadow: 2px 2px 4px #000; z-index: 10;
+    }
+    #hud .bar {
+      width: 200px; height: 20px; background: #333; border: 2px solid #fff;
+      border-radius: 10px; margin: 5px 0; overflow: hidden;
+    }
+    #hud .bar div { height: 100%; transition: width 0.1s; }
+    #nitroBar div { background: linear-gradient(90deg, #00f, #0ff); }
+    #healthBar div { background: linear-gradient(90deg, #f00, #ff0); }
+    #heatBar div { background: linear-gradient(90deg, #ff0, #f00); }
+    #score { font-size: 24px; font-weight: bold; margin-top: 10px; }
+    #heatLevel { font-size: 20px; color: #ff0; }
+    #qr {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      text-align: center; color: #fff; z-index: 20;
+    }
+    #qr img { width: 300px; height: 300px; background: #fff; padding: 20px; border-radius: 10px; }
+    #qr p { font-size: 24px; margin-top: 20px; }
+    #gameOver {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      text-align: center; color: #fff; z-index: 30; display: none;
+    }
+    #gameOver h1 { font-size: 60px; color: #f00; }
+    #gameOver p { font-size: 30px; }
+    #pauseOverlay {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      text-align: center; color: #fff; z-index: 35;
+      background: rgba(0,0,0,0.7);
+      padding: 40px 80px; border-radius: 20px;
+      border: 3px solid #ffaa00; display: none;
+    }
+    #pauseOverlay h1 { font-size: 60px; color: #ffaa00; margin-bottom: 20px; }
+    #pauseOverlay p { font-size: 24px; }
+    #loading {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      color: #fff; font-size: 24px; z-index: 40;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">Cargando pantalla...</div>
+
+  <div id="hud" style="display:none;">
+    <div>Nitro</div>
+    <div class="bar" id="nitroBar"><div style="width:100%"></div></div>
+    <div>Salud</div>
+    <div class="bar" id="healthBar"><div style="width:100%"></div></div>
+    <div>Calor</div>
+    <div class="bar" id="heatBar"><div style="width:0%"></div></div>
+    <div id="heatLevel">Nivel 1</div>
+    <div id="score">Puntos: 0</div>
+  </div>
+
+  <div id="qr">
+    <h1>Highway Hero</h1>
+    <p>Escanea el QR con tu telefono</p>
+    <img id="qrImg" src="" alt="QR">
+    <p id="roomCode"></p>
+  </div>
+
+  <div id="pauseOverlay">
+    <h1>PAUSA</h1>
+    <p>Pulsa REANUDAR en tu telefono</p>
+  </div>
+
+  <div id="gameOver">
+    <h1>TE ATRAPARON!</h1>
+    <p id="finalScore"></p>
+    <p>Recarga la pagina para volver a jugar</p>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="screen.js"></script>
+</body>
+</html>
