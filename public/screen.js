@@ -1,6 +1,7 @@
 // ============================================================
 // HIGHWAY HERO - Cliente de pantalla (Three.js)
-// Version 3.12 - Movil: resolucion nativa (hasta 1.5x) para que no se vea borroso + diagnostico con ?diag=1 (FPS, estados/s, ping).
+// Version 3.13 - Movil: sin MSAA y direccion tactil mas rapida (menos retraso al girar).
+// (v3.12) - Movil: resolucion nativa (hasta 1.5x) para que no se vea borroso + diagnostico con ?diag=1 (FPS, estados/s, ping).
 // (v3.11) - Listo para publicar: botones tactiles para jugar desde el movil, reconexion, identificador anonimo del navegador, mensajes de servidor lleno
 // (v3.10) - Jugar con el teclado del ordenador (flechas, espacio = turbo, enter = iniciar/pausa) sin necesidad de QR
 // (v3.0) - Paisajes por tramos: ciudad, litoral, serra y mata, polo industrial y sertao (terreno, mar, lotes, arboles, siluetas y portico de bienvenida)
@@ -52,7 +53,7 @@ function initThree() {
   camera.position.set(0, 3, 6);
   camera.lookAt(0, 0, 0);
 
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer = new THREE.WebGLRenderer({ antialias: !IS_TOUCH });   // movil: sin MSAA (muy costoso); la resolucion alta compensa los bordes
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   document.body.appendChild(renderer.domElement);
@@ -5352,7 +5353,7 @@ socket.on('game:over', ({ score, distance }) => {
 // TECLADO DEL ORDENADOR (jugar sin telefono)
 //   Flechas / A D = dirigir (se queda donde lo dejas; ambas a la vez = centro) | ESPACIO = turbo | ENTER = iniciar / pausar / reanudar
 // ============================================================
-const KB_RATE = 2.4;       // cuanto se mueve la direccion por segundo mientras se mantiene la tecla (-1..1)
+const KB_RATE = IS_TOUCH ? 5.5 : 2.4;       // cuanto se mueve la direccion por segundo mientras se mantiene la tecla (-1..1)
 const KB_RECENTER = 3;     // velocidad al volver al centro (izquierda + derecha a la vez)
 const kb = { left: false, right: false, value: 0, sent: 0, nitro: false, paused: false, last: performance.now() };
 
