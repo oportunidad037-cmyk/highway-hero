@@ -1,6 +1,7 @@
 // ============================================================
 // HIGHWAY HERO - Cliente de pantalla (Three.js)
-// Version 3.13 - Movil: sin MSAA y direccion tactil mas rapida (menos retraso al girar).
+// Version 3.14 - Modelos GLB reales (Kenney Car Kit 3.1, CC0) para el jugador y el trafico; color sRGB + ACES.
+// (v3.13) - Movil: sin MSAA y direccion tactil mas rapida (menos retraso al girar).
 // (v3.12) - Movil: resolucion nativa (hasta 1.5x) para que no se vea borroso + diagnostico con ?diag=1 (FPS, estados/s, ping).
 // (v3.11) - Listo para publicar: botones tactiles para jugar desde el movil, reconexion, identificador anonimo del navegador, mensajes de servidor lleno
 // (v3.10) - Jugar con el teclado del ordenador (flechas, espacio = turbo, enter = iniciar/pausa) sin necesidad de QR
@@ -56,6 +57,9 @@ function initThree() {
   renderer = new THREE.WebGLRenderer({ antialias: !IS_TOUCH });   // movil: sin MSAA (muy costoso); la resolucion alta compensa los bordes
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
+  renderer.outputEncoding = THREE.sRGBEncoding;   // los modelos GLB (colormap sRGB) y las texturas de canvas se ven con sus colores reales
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
   document.body.appendChild(renderer.domElement);
 
   const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
@@ -2220,6 +2224,128 @@ function createCar(color, isTruck = false, hasRamp = false, model, opts) {
   group.userData.roofY = M.roofY;
   group.userData.hoodY = M.hoodY;
   return group;
+}
+
+// ============================================================
+// MODELOS GLB REALES (Kenney Car Kit 3.1, CC0 — ver models/cars/LICENSE-Kenney-Car-Kit.txt)
+// Auto del jugador y trafico con modelos 3D reales en vez de geometria procedural.
+// Si la carga falla (sin conexion, archivo ausente), el juego sigue con los coches
+// procedurales de siempre: nada se rompe.
+// Convencion del juego: frente = -Z. Los modelos Kenney miran hacia +Z (las ruedas
+// delanteras estan en +Z), asi que el grupo interno gira 180 grados y el modelo se
+// normaliza a ~1 m de largo apoyado en el asfalto (y=0 local).
+// ============================================================
+const GLB_CAR_FILES = {
+  player: 'race.glb',            // auto del jugador: coche de carreras
+  sedan: 'sedan.glb',
+  hatch: 'hatchback-sports.glb',
+  suv: 'suv.glb',
+  sport: 'sedan-sports.glb'
+};
+const GLB_MODEL_FOR_GAME = { sedan: 'sedan', hatch: 'hatch', suv: 'suv', sport: 'sport' };
+const GLB_TARGET_LENGTH = 1.05;   // largo objetivo en unidades del mundo (la berlina procedural mide ~1.0)
+let glbCarTemplates = {};         // clave -> { inner, hl, W, roofY, hoodY }
+let glbCarsReady = false;
+
+function normalizeGLBCar(loaded) {
+  const box = new THREE.Box3().setFromObject(loaded);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  const s = GLB_TARGET_LENGTH / Math.max(size.z, 0.001);
+  const inner = new THREE.Group();
+  inner.add(loaded);
+  inner.scale.setScalar(s);
+  inner.rotation.y = Math.PI;   // frente +Z del modelo -> -Z del juego
+  // El giro invierte x y z del centro: compensar para que el modelo quede centrado y apoyado en y=0
+  inner.position.set(center.x * s, -box.min.y * s, center.z * s);
+  inner.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return {
+    inner: inner,
+    hl: size.z * s / 2,
+    W: size.x * s,
+    roofY: size.y * s * 0.85,
+    hoodY: size.y * s * 0.45
+  };
+}
+
+function loadGLBCars() {
+  if (typeof THREE.GLTFLoader === 'undefined') {
+    console.warn('GLTFLoader no cargado: se usan los coches procedurales');
+    return;
+  }
+  const loader = new THREE.GLTFLoader();
+  const keys = Object.keys(GLB_CAR_FILES);
+  let pending = keys.length;
+  const done = () => {
+    if (--pending === 0) {
+      glbCarsReady = true;
+      upgradePlayerCarToGLB();
+    }
+  };
+  keys.forEach(key => {
+    loader.load('models/cars/' + GLB_CAR_FILES[key], gltf => {
+      try {
+        glbCarTemplates[key] = normalizeGLBCar(gltf.scene);
+      } catch (e) {
+        console.warn('No se pudo normalizar el modelo GLB ' + key + ':', e);
+      }
+      done();
+    }, undefined, err => {
+      console.warn('No se pudo cargar el modelo GLB ' + key + ' (se usa el procedural):', err);
+      done();
+    });
+  });
+}
+
+// Crea una instancia de un modelo GLB (o null si aun no esta cargado: el llamador usa el procedural).
+// El grupo externo es el que mueve el juego (posicion, rotacion, escala de nitro);
+// el interno lleva la normalizacion (escala + giro 180).
+function makeGLBCar(key) {
+  const t = glbCarTemplates[key];
+  if (!t) return null;
+  const outer = new THREE.Group();
+  outer.add(t.inner.clone());
+  outer.userData.wheels = [];      // las ruedas del GLB son fijas (no giran por separado)
+  outer.userData.hl = t.hl;
+  outer.userData.W = t.W;
+  outer.userData.roofY = t.roofY;
+  outer.userData.hoodY = t.hoodY;
+  outer.userData.sizeScale = 1;
+  addContactShadow(outer, t.W, t.hl * 2);
+  return outer;
+}
+
+// Cambia el auto procedural del jugador por el modelo GLB cuando termina de cargar.
+// Mueve los extras (foco, llamas de nitro, grieta) al modelo nuevo.
+function upgradePlayerCarToGLB() {
+  const glb = makeGLBCar('player');
+  if (!glb || !playerCar || playerCar.userData.isGLB) return;
+  const old = playerCar;
+  if (old.userData.headSpot) {
+    glb.add(old.userData.headSpot);
+    glb.add(old.userData.headSpot.target);
+    glb.userData.headSpot = old.userData.headSpot;
+  }
+  if (old.userData.flames) {
+    old.userData.flames.forEach(f => glb.add(f));
+    glb.userData.flames = old.userData.flames;
+  }
+  if (old.userData.crack) {
+    const c = old.userData.crack;
+    glb.add(c);
+    c.position.set(0, glb.userData.roofY * 0.85, glb.userData.hl * 0.55);   // luna trasera del modelo nuevo
+    glb.userData.crack = c;
+  }
+  if (glb.userData.blob) glb.userData.blob.material = glb.userData.blob.material.clone();  // opacidad propia al saltar
+  glb.userData.isGLB = true;
+  glb.position.copy(old.position);
+  glb.rotation.copy(old.rotation);
+  glb.scale.copy(old.scale);
+  scene.remove(old);
+  scene.add(glb);
+  playerCar = glb;
 }
 
 // ============================================================
@@ -4588,9 +4714,14 @@ function updateScene(state) {
 
       observeTrafficLane(t.x * 2.5);
       const look = pickTrafficLook(t.id, isTruck, hasRamp);
+      let glbCar = null;
+      if (look.kind === 'car' && !isTruck) {
+        const glbKey = GLB_MODEL_FOR_GAME[look.model];
+        if (glbKey) glbCar = makeGLBCar(glbKey);   // null si aun no cargo: se usa el procedural
+      }
       trafficCars[t.id] = look.kind === 'bus' ? createSchoolBus()
         : look.kind === 'taxi' ? createTaxi()
-        : createCar(look.color, isTruck, hasRamp, look.model, { accent: look.accent });
+        : (glbCar || createCar(look.color, isTruck, hasRamp, look.model, { accent: look.accent }));
       trafficCars[t.id].userData.oncoming = t.x * 2.5 < -0.05;   // mitad izquierda: sentido contrario
       scene.add(trafficCars[t.id]);
     }
@@ -5740,6 +5871,7 @@ socket.on('disconnect', () => { adToast('Conexion perdida. Reconectando...', 600
 // INICIAR
 // ============================================================
 initThree();
+loadGLBCars();   // modelos 3D reales (Kenney Car Kit): si fallan, el juego sigue con los procedurales
 if (IS_TOUCH) applyQuality(1);      // los moviles empiezan con sombras mas ligeras; el gobernador sigue ajustando solo
 animate();
 
