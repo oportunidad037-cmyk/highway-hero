@@ -23,7 +23,7 @@
 // (v1.5: coches v2 con ruedas que giran, faros, sirena de policia, llamas de nitro)
 // ============================================================
 
-const socket = io();
+const socket = io({ transports: ['websocket', 'polling'] });  // websocket primero: evita el polling HTTP lento
 // Telefono / tablet sin teclado: se juega con botones tactiles en la propia pantalla (v3.11)
 const IS_TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(pointer: fine)').matches);
 let scene, camera, renderer;

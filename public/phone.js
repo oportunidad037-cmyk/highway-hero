@@ -3,7 +3,7 @@
 // Version 0.5 - Selector de modo (inclinar el telefono / botones tactiles) + calibracion manual y fija
 // ============================================================
 
-const socket = io();
+const socket = io({ transports: ['websocket', 'polling'] });  // websocket primero: en el movil evita el polling HTTP lento
 let orientationActive = false;
 let nitroActive = false;
 let isPaused = false;
@@ -355,7 +355,7 @@ changeModeBtn.addEventListener('click', () => {
 // ============================================================
 // MODO BOTONES: direccion con ◀ ▶ (sube y baja con suavidad)
 // ============================================================
-const STEER_RATE = 2.4;      // por segundo mientras se mantiene pulsado (-1..1); al soltar se queda donde esta
+const STEER_RATE = 4.0;      // por segundo mientras se mantiene pulsado (-1..1); al soltar se queda donde esta (sin recentrado)
 const STEER_RECENTER = 3;    // al pulsar ambos botones a la vez vuelve al centro
 let steerTarget = 0;
 let steerValue = 0;
