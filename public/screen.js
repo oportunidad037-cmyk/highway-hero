@@ -1392,7 +1392,7 @@ function explodeBus(stop, bx) {
       a.f = 1;
     }
   });
-  if (typeof socket !== 'undefined') socket.emit('screen:obstacle-hit', { type: 'parked-bus', x: bx, z: stop.position.z });
+  hhReportObstacleHit(bx, stop.position.z);
 }
 
 function updateBusStop(stop) {
@@ -5093,8 +5093,8 @@ function updateDiag(now) {
     const k = 1000 / (now - d.t0);
     d.fps = d.frames * k; d.rps = d.recv * k; d.aps = d.applied * k;
     if (d.on && d.el) {
-      d.el.textContent = 'FPS ' + d.fps.toFixed(0) + '  |  servidor ' + d.rps.toFixed(0) + '/s  |  aplicados ' + d.aps.toFixed(0) +
-        '/s  |  cola min ' + (d.minQ === 99 ? 0 : d.minQ) + ' (ahora ' + stateQueue.items.length + ')  |  mayor hueco ' + d.maxGap.toFixed(0) + ' ms  |  calidad ' + QUALITY_NAMES[perfGov.level] + '  |  ping ' + (window.hhPing == null ? '-' : window.hhPing) + ' ms';
+      d.el.textContent = 'FPS ' + d.fps.toFixed(0) + '  |  ' + (hhMode === 'local' ? 'local' : 'servidor ' + d.rps.toFixed(0) + '/s') + '  |  aplicados ' + d.aps.toFixed(0) +
+        '/s  |  cola min ' + (d.minQ === 99 ? 0 : d.minQ) + ' (ahora ' + stateQueue.items.length + ')  |  mayor hueco ' + d.maxGap.toFixed(0) + ' ms  |  calidad ' + QUALITY_NAMES[perfGov.level] + '  |  ping ' + (window.hhPing == null ? '-' : window.hhPing) + ' ms' + '  |  modo ' + (hhMode === 'local' ? 'directo' : 'relevo');
     }
     d.t0 = now; d.frames = 0; d.recv = 0; d.applied = 0; d.minQ = 99; d.maxGap = 0;
   }
@@ -5118,6 +5118,7 @@ function animate() {
   updateDiag(performance.now());
   perfGovernor(performance.now());
   pumpStateQueue();
+  hhLocalTick();              // en modo local la simulacion corre aqui, no en la cola
   updateGameOver();           // solo hace algo durante la secuencia de game over
   renderer.render(scene, camera);
 }
@@ -5388,41 +5389,217 @@ function cancelGameOver() {
   if (fx) renderer.domElement.style.filter = '';
 }
 
+
 // ============================================================
-// SOCKET.IO
+// MODO LOCAL (v3.15): el juego corre en ESTA pantalla, sin pasar por el servidor.
+//   - La simulacion vive en public/game-engine.js (window.HHGame) y avanza aqui a 60 Hz.
+//   - El telefono se conecta DIRECTO a la pantalla por WebRTC (canal de datos); el servidor
+//     solo presenta a ambos (senalizacion) y sirve los archivos. En el mismo Wi-Fi la respuesta
+//     es de ~10-20 ms en vez de ~200-400 ms.
+//   - Si el canal directo no se abre (sin WebRTC, red que lo bloquea, http://192.168... sin HTTPS),
+//     todo sigue por el servidor como siempre (modo relevo, plan B automatico).
+//   - El modo se decide en cada inicio de partida: directo si el canal esta abierto (o no hay
+//     telefono), relevo si no. Una partida empezada en relevo NO cambia a directo a mitad de camino.
+//   - Sin auto-centrado: al soltar, el coche se queda donde esta, igual que antes.
 // ============================================================
-// Identificador anonimo del navegador (para contar jugadores que vuelven; no contiene datos personales)
-let HH_CID = null;
-try {
-  HH_CID = localStorage.getItem('hh_cid');
-  if (!HH_CID) {
-    HH_CID = 'p' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-    localStorage.setItem('hh_cid', HH_CID);
+const HHGame = (typeof window !== 'undefined' && window.HHGame) ? window.HHGame : null;
+const HH_STEP_MS = 1000 / 60;
+const HH_RTC_TIMEOUT_MS = 8000;    // si el canal directo no se abre en 8 s, se sigue por el servidor
+let hhMode = 'relay';              // modo de la partida en curso: 'relay' (servidor) | 'local' (pantalla)
+let localGs = null;                // estado del juego cuando simula la pantalla
+let hhPc = null;                   // RTCPeerConnection con el telefono
+let hhDc = null;                   // canal de datos WebRTC con el telefono
+let hhRtcState = 'idle';           // idle | offering | open | failed | closed
+let hhPhoneConnected = false;      // un telefono se unio a la sala alguna vez
+let hhLocalAcc = 0, hhLocalLast = 0;
+
+function hhClamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+function hhLocalActive() { return !!(HHGame && hhMode === 'local' && localGs); }
+function hhSendToPhone(msg) {
+  if (hhDc && hhDc.readyState === 'open') {
+    try { hhDc.send(JSON.stringify(msg)); } catch (e) {}
   }
-} catch (e) { HH_CID = null; }
-let hhRoom = null;            // sala actual: si la conexion se cae un momento, el servidor devuelve la partida (en pausa)
+}
 
-socket.on('connect', () => {
-  console.log('Conectado al servidor');
-  socket.emit('screen:register', { cid: HH_CID, resume: hhRoom });
-});
+// --- Entradas: al motor local si la partida es local, al servidor si es por relevo ---
+function hhSendOrientation(x) {
+  if (hhLocalActive()) localGs.player.targetX = hhClamp(x, -1.2, 1.2);
+  else socket.emit('phone:orientation', { x: x });
+}
+function hhSendNitro(active) {
+  if (hhLocalActive()) localGs.player.nitroActive = !!active && localGs.player.nitro > 0;
+  else socket.emit('phone:nitro', { active: !!active });
+}
+function hhTogglePause() {
+  if (hhLocalActive()) {
+    localGs.paused = !localGs.paused;
+    if (!localGs.paused) localGs.lastUpdate = Date.now();
+    kb.paused = localGs.paused;
+  } else {
+    socket.emit(kb.paused ? 'phone:resume' : 'phone:pause');
+  }
+}
+function hhStartGame() {
+  // Directo si el canal esta abierto; tambien directo si no hay telefono (solo teclado: sin red de por medio).
+  if (HHGame && hhDc && hhDc.readyState === 'open') startLocalGame();
+  else if (!hhPhoneConnected && HHGame) startLocalGame();
+  else socket.emit('screen:keyboard-start');
+}
+function hhRequestContinue() {
+  if (hhLocalActive()) {
+    if (adState.canContinue && !adState.busy) { runAd(); hhSendToPhone({ t: 'ad-started' }); }   // avisa al telefono como lo hace el servidor en relevo
+  } else {
+    socket.emit('screen:continue-request');
+  }
+}
+function hhSendAdResult(ok) {
+  if (hhLocalActive()) hhApplyAdResultLocal(ok);
+  else socket.emit('screen:ad-result', { ok: !!ok });
+}
+function hhApplyAdResultLocal(ok) {
+  if (!ok || !localGs || !localGs.gameOver || localGs.continuesUsed >= HHGame.CONSTANTS.MAX_CONTINUES) {
+    handleAdFailed();
+    hhSendToPhone({ t: 'ad-failed' });
+    return;
+  }
+  HHGame.applyContinue(localGs);
+  handleGameContinue();
+  hhSendToPhone({ t: 'continued' });
+}
+function hhReportObstacleHit(bx, z) {
+  if (hhLocalActive()) {
+    if (localGs.running && !localGs.gameOver && !localGs.paused && !localGs.player.isJumping) {
+      localGs.pendingDamage += HHGame.CONSTANTS.OBSTACLE_DAMAGE;
+    }
+  } else {
+    socket.emit('screen:obstacle-hit', { type: 'parked-bus', x: bx, z: z });
+  }
+}
 
-socket.on('screen:qr', ({ qr, room, url }) => {
-  hhRoom = room;
-  document.getElementById('loading').style.display = 'none';
-  document.getElementById('qr').style.display = 'block';
-  document.getElementById('qrImg').src = qr;
-  document.getElementById('roomCode').textContent = 'Sala: ' + room;
-  console.log('Escanea el QR o abre: ' + url);
-});
+// --- Partida local ---
+function startLocalGame() {
+  if (!HHGame) return;
+  localGs = HHGame.createGameState();
+  HHGame.resetGame(localGs, { startHeat: 0 });
+  hhMode = 'local';
+  hhLocalAcc = 0; hhLocalLast = 0;
+  handleGameStart();
+  hhSendToPhone({ t: 'started' });
+  console.log('Partida local iniciada (directo, sin servidor)');
+}
 
-socket.on('phone:connected', () => {
-  document.getElementById('qr').style.display = 'none';
-  document.getElementById('hud').style.display = 'block';
-  console.log('Telefono conectado. Listo para jugar.');
-});
+const hhLocalEmit = {
+  state: function () {},   // en local la pantalla ya tiene el estado: no hay nada que enviar
+  over: function (over) { handleLocalGameOver(over); }
+};
 
-socket.on('game:start', () => {
+function handleLocalGameOver(over) {
+  hhSendToPhone({ t: 'over', score: over.score, distance: over.distance, canContinue: over.canContinue });
+  handleGameOver(over);
+}
+
+function hhLocalTick() {
+  if (!hhLocalActive() || !gameRunning) return;
+  const now = performance.now();
+  const dt = hhLocalLast ? Math.min(100, now - hhLocalLast) : HH_STEP_MS;
+  hhLocalLast = now;
+  hhLocalAcc = Math.min(hhLocalAcc + dt, HH_STEP_MS * 3);
+  let steps = 0;
+  while (hhLocalAcc >= HH_STEP_MS && steps < 8) {
+    hhLocalAcc -= HH_STEP_MS;
+    steps++;
+    HHGame.gameTick(localGs, hhLocalEmit);
+    trackStates(localGs);
+    perfDiag.applied++;
+    if (!gameRunning) break;   // game over en mitad del paso: la secuencia toma el control
+  }
+  if (gameRunning) updateScene(localGs);
+  kb.paused = !!localGs.paused;
+}
+
+// --- WebRTC: canal directo pantalla <-> telefono (senalizacion por Socket.IO) ---
+function hhCloseRtc() {
+  try { if (hhDc) hhDc.close(); } catch (e) {}
+  try { if (hhPc) hhPc.close(); } catch (e) {}
+  hhDc = null; hhPc = null;
+}
+
+function hhStartRtc() {
+  if (!HHGame || typeof RTCPeerConnection === 'undefined') return;   // sin WebRTC: relevo
+  if (hhRtcState === 'offering' || hhRtcState === 'open') return;
+  try {
+    hhCloseRtc();
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    hhPc = pc;
+    hhRtcState = 'offering';
+    const dc = pc.createDataChannel('hh', { ordered: true });
+    hhDc = dc;
+    dc.onopen = () => {
+      hhRtcState = 'open';
+      try { socket.emit('rtc:ready'); } catch (e) {}
+      if (!localGs) localGs = HHGame.createGameState();
+      console.log('Canal directo con el telefono abierto (WebRTC)');
+    };
+    dc.onclose = () => {
+      const wasOpen = hhRtcState === 'open';
+      hhRtcState = 'closed';
+      try { socket.emit('rtc:closed'); } catch (e) {}
+      hhDc = null;
+      if (wasOpen) console.log('Canal directo cerrado; la partida local sigue y el proximo intento usa el relevo');
+    };
+    dc.onmessage = (ev) => {
+      try { hhOnPhoneMessage(JSON.parse(ev.data)); } catch (e) {}
+    };
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) { try { socket.emit('rtc:ice', { candidate: ev.candidate }); } catch (e) {} }
+    };
+    pc.createOffer()
+      .then((offer) => pc.setLocalDescription(offer))
+      .then(() => { try { socket.emit('rtc:offer', { sdp: pc.localDescription.sdp }); } catch (e) {} })
+      .catch(() => { hhRtcState = 'failed'; });
+    setTimeout(() => {
+      if (hhRtcState === 'offering') {
+        hhRtcState = 'failed';
+        hhCloseRtc();
+        console.log('WebRTC directo no se establecio a tiempo; se sigue por el servidor');
+      }
+    }, HH_RTC_TIMEOUT_MS);
+  } catch (e) {
+    hhRtcState = 'failed';
+  }
+}
+
+function hhOnPhoneMessage(msg) {
+  if (!msg || typeof msg.t !== 'string') return;
+  if (msg.t === 'orientation') {
+    if (localGs) localGs.player.targetX = hhClamp(msg.x, -1.2, 1.2);
+  } else if (msg.t === 'nitro') {
+    if (localGs) localGs.player.nitroActive = !!msg.active && localGs.player.nitro > 0;
+  } else if (msg.t === 'start') {
+    startLocalGame();
+  } else if (msg.t === 'pause') {
+    if (localGs && localGs.running && !localGs.gameOver) { localGs.paused = true; kb.paused = true; }
+  } else if (msg.t === 'resume') {
+    if (localGs) { localGs.paused = false; localGs.lastUpdate = Date.now(); kb.paused = false; }
+  } else if (msg.t === 'continue') {
+    hhRequestContinue();   // en local corre el anuncio aqui; en relevo lo pide el servidor
+  } else if (msg.t === 'ping') {
+    hhSendToPhone({ t: 'pong', id: msg.id });
+  } else if (msg.t === 'pong') {
+    if (typeof msg.id === 'number') window.hhPing = Math.round(performance.now() - msg.id);
+  }
+}
+
+// Latido: en modo local la partida no genera trafico Socket.IO y la sala no debe caducar.
+setInterval(() => {
+  if (hhRtcState === 'open') { try { socket.emit('hh:keepalive'); } catch (e) {} }
+}, 30000);
+
+
+// --- Arranque / fin / continuar: la misma logica para el relevo (eventos del servidor)
+//     y para el modo local (llamadas directas). Antes habia un socket.on por seccion; ahora hay uno.
+function handleGameStart() {
+  hhLocalAcc = 0; hhLocalLast = 0;
   resetStateQueue();
   cancelGameOver();
   trackStates.last = null;
@@ -5457,7 +5634,116 @@ socket.on('game:start', () => {
   currentJumpHeight = 0;
   resetEffects();
 
+  kb.value = 0; kb.sent = 0; kb.paused = false;
+  document.getElementById('qr').style.display = 'none';
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('hud').style.display = 'block';
+  showKbHint(true, 7000);          // la ayuda se oculta sola a los 7 s
+
+  adState.canContinue = false;
+  adState.busy = false;
+  hideContinueButton();
+  if (adState.overlay) { adState.overlay.remove(); adState.overlay = null; }
+
+  clearTimeout(tc.startTimer); tcShowStart(false); tcShowControls(true);
+
   console.log('Partida iniciada!');
+}
+
+function handleGameOver(data) {
+  data = data || {};
+  gameRunning = false;
+  resetStateQueue();
+  document.getElementById('hud').style.display = 'none';
+  document.getElementById('pauseOverlay').style.display = 'none';
+  startGameOver(data.score, data.distance);     // el cuadro de puntos aparece al terminar la secuencia
+  console.log('Game Over');
+
+  kb.nitro = false; kb.value = 0; kb.sent = 0;
+  showKbHint(false);               // el cuadro de fin de partida ya indica como reintentar
+
+  adState.canContinue = !!(data && data.canContinue) && AD_CONFIG.enabled;
+  hideContinueButton();             // aparece cuando termina la secuencia (showGameOverOverlay)
+  const go = document.getElementById('gameOver');
+  if (go && go.style.display === 'block') showContinueButton();   // por si el cuadro ya estaba visible
+
+  tcShowControls(false);
+  clearTimeout(tc.startTimer);
+  tc.startTimer = setTimeout(() => { if (!gameRunning) tcShowStart(true, true); }, 1500);
+}
+
+function handleGameContinue() {
+  adState.canContinue = false;
+  hideContinueButton();
+  cancelGameOver();                                  // ruedas, restos, filtro gris y camara a su sitio
+  resetStateQueue();
+  resetEffects();
+  const fx = initEffects.fx;
+  if (fx && fx.vignetteEl) fx.vignetteEl.style.opacity = '0.6';
+  document.getElementById('gameOver').style.display = 'none';
+  document.getElementById('pauseOverlay').style.display = 'none';
+  document.getElementById('hud').style.display = 'block';
+  gameRunning = true;
+  showKbHint(false);
+  adToast('Sigues en carrera. 3 s de proteccion.', 3000);
+  tcShowStart(false); tcShowControls(true);
+}
+
+function handleAdFailed() {
+  adState.busy = false;
+  adToast('No se pudo mostrar el anuncio. Prueba otra vez.');
+  showContinueButton();
+  tcShowStart(true, true);
+}
+// ============================================================
+// SOCKET.IO
+// ============================================================
+// Identificador anonimo del navegador (para contar jugadores que vuelven; no contiene datos personales)
+let HH_CID = null;
+try {
+  HH_CID = localStorage.getItem('hh_cid');
+  if (!HH_CID) {
+    HH_CID = 'p' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem('hh_cid', HH_CID);
+  }
+} catch (e) { HH_CID = null; }
+let hhRoom = null;            // sala actual: si la conexion se cae un momento, el servidor devuelve la partida (en pausa)
+
+socket.on('connect', () => {
+  console.log('Conectado al servidor');
+  socket.emit('screen:register', { cid: HH_CID, resume: hhRoom });
+});
+
+socket.on('screen:qr', ({ qr, room, url }) => {
+  hhRoom = room;
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('qr').style.display = 'block';
+  document.getElementById('qrImg').src = qr;
+  document.getElementById('roomCode').textContent = 'Sala: ' + room;
+  console.log('Escanea el QR o abre: ' + url);
+});
+
+socket.on('phone:connected', () => {
+  hhPhoneConnected = true;
+  document.getElementById('qr').style.display = 'none';
+  document.getElementById('hud').style.display = 'block';
+  console.log('Telefono conectado. Listo para jugar.');
+  hhStartRtc();   // intenta el canal directo; si falla, todo sigue por el servidor
+});
+
+// Respuestas de senalizacion WebRTC del telefono
+socket.on('rtc:answer', ({ sdp }) => {
+  if (!hhPc || !sdp) return;
+  hhPc.setRemoteDescription({ type: 'answer', sdp: sdp }).catch(() => {});
+});
+socket.on('rtc:ice', ({ candidate }) => {
+  if (!hhPc || !candidate) return;
+  hhPc.addIceCandidate(candidate).catch(() => {});
+});
+
+socket.on('game:start', () => {
+  hhMode = 'relay';   // esta partida la simula el servidor (plan B)
+  handleGameStart();
 });
 
 socket.on('game:state', (state) => {
@@ -5471,14 +5757,7 @@ socket.on('game:state', (state) => {
   }
 });
 
-socket.on('game:over', ({ score, distance }) => {
-  gameRunning = false;
-  resetStateQueue();
-  document.getElementById('hud').style.display = 'none';
-  document.getElementById('pauseOverlay').style.display = 'none';
-  startGameOver(score, distance);     // el cuadro de puntos aparece al terminar la secuencia
-  console.log('Game Over');
-});
+socket.on('game:over', (data) => { handleGameOver(data); });
 
 // ============================================================
 // TECLADO DEL ORDENADOR (jugar sin telefono)
@@ -5532,11 +5811,11 @@ window.addEventListener('keydown', (e) => {
   if (a === 'left') kb.left = true;
   else if (a === 'right') kb.right = true;
   else if (a === 'nitro') {
-    if (!kb.nitro && gameRunning) { kb.nitro = true; socket.emit('phone:nitro', { active: true }); }
+    if (!kb.nitro && gameRunning) { kb.nitro = true; hhSendNitro(true); }
   } else if (a === 'enter' && !e.repeat) {
     if (adState.busy) return;
-    if (!gameRunning) socket.emit('screen:keyboard-start');
-    else socket.emit(kb.paused ? 'phone:resume' : 'phone:pause');
+    if (!gameRunning) hhStartGame();
+    else hhTogglePause();
   }
 });
 
@@ -5546,13 +5825,13 @@ window.addEventListener('keyup', (e) => {
   e.preventDefault();
   if (a === 'left') kb.left = false;
   else if (a === 'right') kb.right = false;
-  else if (a === 'nitro' && kb.nitro) { kb.nitro = false; socket.emit('phone:nitro', { active: false }); }
+  else if (a === 'nitro' && kb.nitro) { kb.nitro = false; hhSendNitro(false); }
 });
 
 // Si la ventana pierde el foco con una tecla pulsada, se suelta todo
 window.addEventListener('blur', () => {
   kb.left = kb.right = false;
-  if (kb.nitro) { kb.nitro = false; socket.emit('phone:nitro', { active: false }); }
+  if (kb.nitro) { kb.nitro = false; hhSendNitro(false); }
 });
 
 // La direccion se mueve mientras se mantiene la tecla y SE QUEDA donde la dejas (como al inclinar el telefono).
@@ -5570,23 +5849,14 @@ setInterval(() => {
   if (Math.abs(kb.value) < 0.001) kb.value = 0;
   if (Math.abs(kb.value - kb.sent) > 0.002) {
     kb.sent = kb.value;
-    socket.emit('phone:orientation', { x: kb.value });
+    hhSendOrientation(kb.value);
   }
 }, 16);
 
 // Estado de pausa y arranque (listeners adicionales; los existentes no se tocan)
 socket.on('game:state', (state) => { kb.paused = !!state.paused; });
-socket.on('game:start', () => {
-  kb.value = 0; kb.sent = 0; kb.paused = false;
-  document.getElementById('qr').style.display = 'none';
-  document.getElementById('loading').style.display = 'none';
-  document.getElementById('hud').style.display = 'block';
-  showKbHint(true, 7000);          // la ayuda se oculta sola a los 7 s
-});
-socket.on('game:over', () => {
-  kb.nitro = false; kb.value = 0; kb.sent = 0;
-  showKbHint(false);               // el cuadro de fin de partida ya indica como reintentar
-});
+
+
 
 // ============================================================
 // CONTINUAR VIENDO UN ANUNCIO (v3.5)
@@ -5687,16 +5957,17 @@ function hideContinueButton() {
 function requestContinue() {
   if (!AD_CONFIG.enabled || !adState.canContinue || adState.busy || gameRunning) return;
   hideContinueButton();
-  socket.emit('screen:continue-request');       // el servidor responde con game:ad-request
+  hhRequestContinue();   // en local corre el anuncio aqui; en relevo lo pide el servidor
 }
 
 function runAd() {
   if (adState.busy) return;
   adState.busy = true;
   hideContinueButton();
+  tcShowStart(false);   // en movil, esconde el boton JUGAR mientras se ve el anuncio
   AdProvider.show((ok) => {
     adState.busy = false;
-    socket.emit('screen:ad-result', { ok: !!ok });
+    hhSendAdResult(!!ok);
   });
 }
 
@@ -5704,39 +5975,11 @@ window.addEventListener('keydown', (e) => {
   if (e.key && e.key.toLowerCase() === AD_CONFIG.key && !e.repeat) requestContinue();
 });
 
-socket.on('game:over', (data) => {
-  adState.canContinue = !!(data && data.canContinue) && AD_CONFIG.enabled;
-  hideContinueButton();             // aparece cuando termina la secuencia (showGameOverOverlay)
-  const go = document.getElementById('gameOver');
-  if (go && go.style.display === 'block') showContinueButton();   // por si el cuadro ya estaba visible
-});
-socket.on('game:start', () => {
-  adState.canContinue = false;
-  adState.busy = false;
-  hideContinueButton();
-  if (adState.overlay) { adState.overlay.remove(); adState.overlay = null; }
-});
+
+
 socket.on('game:ad-request', runAd);                 // lo pide el servidor (boton propio o del telefono)
-socket.on('game:ad-failed', () => {
-  adState.busy = false;
-  adToast('No se pudo mostrar el anuncio. Prueba otra vez.');
-  showContinueButton();
-});
-socket.on('game:continue', () => {
-  adState.canContinue = false;
-  hideContinueButton();
-  cancelGameOver();                                  // ruedas, restos, filtro gris y camara a su sitio
-  resetStateQueue();
-  resetEffects();
-  const fx = initEffects.fx;
-  if (fx && fx.vignetteEl) fx.vignetteEl.style.opacity = '0.6';
-  document.getElementById('gameOver').style.display = 'none';
-  document.getElementById('pauseOverlay').style.display = 'none';
-  document.getElementById('hud').style.display = 'block';
-  gameRunning = true;
-  showKbHint(false);
-  adToast('Sigues en carrera. 3 s de proteccion.', 3000);
-});
+socket.on('game:ad-failed', () => { handleAdFailed(); });
+socket.on('game:continue', () => { handleGameContinue(); });
 
 // ============================================================
 // BOTONES TACTILES + CONEXION (v3.11)
@@ -5785,9 +6028,9 @@ function initTouchUI() {
   tcHold(tc.left, () => { kb.left = true; }, () => { kb.left = false; });
   tcHold(tc.right, () => { kb.right = true; }, () => { kb.right = false; });
   tcHold(tc.turbo,
-    () => { if (!kb.nitro && gameRunning) { kb.nitro = true; socket.emit('phone:nitro', { active: true }); } },
-    () => { if (kb.nitro) { kb.nitro = false; socket.emit('phone:nitro', { active: false }); } });
-  tc.pause.addEventListener('click', () => { if (gameRunning) socket.emit(kb.paused ? 'phone:resume' : 'phone:pause'); });
+    () => { if (!kb.nitro && gameRunning) { kb.nitro = true; hhSendNitro(true); } },
+    () => { if (kb.nitro) { kb.nitro = false; hhSendNitro(false); } });
+  tc.pause.addEventListener('click', () => { if (gameRunning) hhTogglePause(); });
 
   tc.start = document.createElement('button');
   tc.start.style.cssText = 'position:fixed;left:50%;bottom:16%;transform:translateX(-50%);z-index:36;padding:16px 44px;display:none;' +
@@ -5802,7 +6045,7 @@ function initTouchUI() {
       }
     } catch (e) {}
     tcShowStart(false);
-    socket.emit('screen:keyboard-start');
+    hhStartGame();
   });
   document.body.appendChild(tc.start);
 
@@ -5843,15 +6086,11 @@ socket.on('screen:qr', () => {
   document.getElementById('qr').style.display = 'none';   // en el movil no se muestra el QR: se juega aqui mismo
   tcShowStart(true, false);
 });
-socket.on('game:start', () => { clearTimeout(tc.startTimer); tcShowStart(false); tcShowControls(true); });
-socket.on('game:continue', () => { tcShowStart(false); tcShowControls(true); });
-socket.on('game:over', () => {
-  tcShowControls(false);
-  clearTimeout(tc.startTimer);
-  tc.startTimer = setTimeout(() => { if (!gameRunning) tcShowStart(true, true); }, 1500);
-});
-socket.on('game:ad-request', () => tcShowStart(false));
-socket.on('game:ad-failed', () => tcShowStart(true, true));
+
+
+
+
+
 
 // Mensajes del servidor y de la conexion
 socket.on('screen:error', ({ message }) => {
@@ -5884,8 +6123,12 @@ try {
     document.body.appendChild(perfDiag.el);
     perfDiag.on = true;
     setInterval(() => {
-      const t = performance.now();
-      socket.timeout(3000).emit('hh:ping', (err) => { if (!err) window.hhPing = Math.round(performance.now() - t); });
+      if (hhMode === 'local' && hhDc && hhDc.readyState === 'open') {
+        hhSendToPhone({ t: 'ping', id: performance.now() });   // la respuesta llega por el canal y pone window.hhPing
+      } else {
+        const t = performance.now();
+        socket.timeout(3000).emit('hh:ping', (err) => { if (!err) window.hhPing = Math.round(performance.now() - t); });
+      }
     }, 2000);
   }
 } catch (e) {}

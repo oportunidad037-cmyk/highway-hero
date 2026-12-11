@@ -3,10 +3,11 @@
 ## Estructura del repositorio
 ```
 highway-hero/
-├─ app/index.js        (servidor v2.0)
+├─ app/index.js        (servidor v2.1: estaticos + senalizacion WebRTC; el juego ya no se simula aqui)
 ├─ public/
 │   ├─ screen.html     <-- TU screen.html (no incluido aquí, copia el tuyo)
-│   ├─ screen.js       (v3.11)
+│   ├─ screen.js       (v3.15, modo local)
+│   ├─ game-engine.js  (la simulacion del juego, compartida entre servidor y pantalla)
 │   ├─ phone.html
 │   └─ phone.js
 ├─ package.json
@@ -42,6 +43,12 @@ Importante: si tu screen.html carga three.js desde un archivo local, cópialo ta
 - Mover con inclinación del celular necesita HTTPS: Render ya lo da.
 - Estadísticas: `/stats?key=...` (jugadores únicos, partidas, recurrentes, salas).
 - Anuncios reales (AdSense, etc.) requieren dominio propio; se puede conectar después en Render > Custom Domains.
+
+## Modo local (v3.15, diciembre 2026)
+- El juego corre en la pantalla (navegador), no en el servidor: `public/game-engine.js` tiene la simulacion a 60 Hz y `screen.js` la ejecuta directamente. El telefono se conecta a la pantalla con WebRTC (canal de datos, mismo Wi-Fi, ~10-20 ms); el servidor solo sirve archivos y hace de senalizacion (oferta/respuesta/ICE por Socket.IO).
+- Si el canal directo falla o no se abre en 8 s, el juego sigue por el servidor como antes (plan B automatico, sin que el usuario haga nada). El teclado de la pantalla siempre responde al instante; el giroscopio/tilt con calibracion sigue igual. El carro NO vuelve solo al centro al soltar (asi lo pidio Walter).
+- WebRTC necesita contexto seguro: funciona en Render (HTTPS) y en localhost. En una IP local http://192.168.x.x puede bloquearse y el juego cae al plan B automaticamente.
+- Para probar en local: `PORT=3102 FORCE_HTTP=1 node app/index.js`, abre http://localhost:3102/screen.html y escanea el QR con el telefono (misma red) o abre http://localhost:3102/phone.html?room=XXXXXX en otra pestana.
 
 ## Probar en tu PC
 ```

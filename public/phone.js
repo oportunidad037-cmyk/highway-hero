@@ -60,6 +60,169 @@ socket.on('phone:joined', () => {
 socket.on('phone:error', ({ message }) => {
   statusEl.textContent = message;
 });
+// ============================================================
+// MODO LOCAL (v3.15): canal de datos WebRTC directo con la pantalla.
+//   La pantalla ofrece la conexion cuando el telefono se une; si el canal se abre,
+//   las entradas van por ahi (~10-20 ms en el mismo Wi-Fi). Si no se abre, todo
+//   sigue por Socket.IO con el servidor (modo relevo, plan B automatico).
+//   El transporte se fija en cada inicio de partida: una partida empezada por
+//   relevo sigue por relevo aunque el canal se abra a mitad de camino.
+// ============================================================
+let dc = null;               // canal de datos WebRTC con la pantalla
+let pc = null;               // RTCPeerConnection con la pantalla
+let dcOpen = false;
+let phoneTransport = 'socket';   // transporte de la partida en curso: 'socket' | 'dc'
+
+const PHONE_SOCKET_EVENT = {
+  orientation: 'phone:orientation',
+  nitro: 'phone:nitro',
+  pause: 'phone:pause',
+  resume: 'phone:resume',
+  continue: 'phone:continue-request'
+};
+
+function sendInput(type, data) {
+  if (type === 'start') {
+    // El inicio decide el modo de la partida: directo si el canal esta abierto, relevo si no.
+    if (dc && dc.readyState === 'open') { dc.send(JSON.stringify({ t: 'start' })); return; }
+    socket.emit('phone:start');
+    return;
+  }
+  if (phoneTransport === 'dc' && dc && dc.readyState === 'open') {
+    dc.send(JSON.stringify(Object.assign({ t: type }, data || {})));
+    return;
+  }
+  socket.emit(PHONE_SOCKET_EVENT[type], data);
+}
+
+function wireDataChannel(channel) {
+  dc = channel;
+  dc.onopen = () => {
+    dcOpen = true;
+    console.log('Canal directo con la pantalla abierto (WebRTC)');
+    if (!gameRunning) statusEl.textContent = 'Conectado directo a la pantalla';
+  };
+  dc.onclose = () => {
+    dcOpen = false;
+    dc = null;
+    console.log('Canal directo cerrado; se sigue por el servidor');
+  };
+  dc.onmessage = (ev) => {
+    try { onDirectMessage(JSON.parse(ev.data)); } catch (e) {}
+  };
+}
+
+function onDirectMessage(msg) {
+  if (!msg || typeof msg.t !== 'string') return;
+  if (msg.t === 'started') { phoneTransport = 'dc'; onGameStarted(); }
+  else if (msg.t === 'over') onGameOver(msg);
+  else if (msg.t === 'ad-started') onAdStarted();
+  else if (msg.t === 'ad-failed') onAdFailed();
+  else if (msg.t === 'continued') onGameContinued();
+  else if (msg.t === 'ping') {
+    if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'pong', id: msg.id }));
+  }
+}
+
+socket.on('rtc:offer', async (data) => {
+  if (!data || typeof data.sdp !== 'string' || typeof RTCPeerConnection === 'undefined') return;
+  try {
+    if (pc) { try { pc.close(); } catch (e) {} }
+    pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    pc.onicecandidate = (ev) => { if (ev.candidate) socket.emit('rtc:ice', { candidate: ev.candidate }); };
+    pc.ondatachannel = (ev) => { wireDataChannel(ev.channel); };
+    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit('rtc:answer', { sdp: answer.sdp });
+  } catch (e) {
+    console.log('WebRTC no disponible; se sigue por el servidor', e);
+  }
+});
+
+socket.on('rtc:ice', (data) => {
+  if (!pc || !data || !data.candidate) return;
+  pc.addIceCandidate(data.candidate).catch(() => {});
+});
+
+// --- Eventos de partida: la misma logica para el relevo (Socket.IO) y el modo local (canal directo) ---
+function onGameStarted() {
+  continueBtn.classList.add('hidden');
+  setRunning(true);
+  statusEl.textContent = 'A huir!';
+  startBtn.textContent = 'CORRIENDO!';
+  startBtn.disabled = true;
+  startBtn.style.background = '#666';
+  pauseBtn.classList.remove('hidden');
+  pauseBtn.textContent = 'PAUSA';
+  pauseBtn.classList.remove('paused');
+  isPaused = false;
+
+  // El botón de calibrar sigue visible pero cambia de texto
+  calibrateBtn.textContent = 'RECALIBRAR';
+}
+
+function onGameOver(data) {
+  data = data || {};
+  statusEl.textContent = 'Atrapado. Puntos: ' + Math.floor(data.score || 0);
+  startBtn.textContent = 'REINTENTAR';
+  startBtn.disabled = false;
+  startBtn.style.background = '#0f0';
+  pauseBtn.classList.add('hidden');
+  isPaused = false;
+
+  setRunning(false);
+  steerTarget = 0; steerValue = 0;
+
+  // Al reiniciar con el giroscopio hay que recalibrar (para poder cambiar de postura)
+  calibBeforeOver = isCalibrated;
+  if (controlMode === 'tilt') {
+    isCalibrated = false;
+    calibrateBtn.textContent = 'CALIBRAR';
+    calibrateBtn.classList.remove('calibrated');
+    calibrationHint.textContent = 'Recalibra antes de la siguiente partida';
+  }
+
+  if (data && data.canContinue) {
+    continueBtn.disabled = false;
+    continueBtn.textContent = '▶ VER ANUNCIO Y CONTINUAR';
+    continueBtn.classList.remove('hidden');
+  } else {
+    continueBtn.classList.add('hidden');
+  }
+}
+
+function onAdStarted() {
+  statusEl.textContent = 'Viendo el anuncio en la pantalla...';
+  continueBtn.disabled = true;
+  continueBtn.textContent = 'Mira la pantalla...';
+}
+
+function onAdFailed() {
+  statusEl.textContent = 'No se pudo mostrar el anuncio. Prueba otra vez.';
+  continueBtn.disabled = false;
+  continueBtn.textContent = '▶ VER ANUNCIO Y CONTINUAR';
+}
+
+function onGameContinued() {
+  continueBtn.classList.add('hidden');
+  statusEl.textContent = 'A huir!';
+  isPaused = false;
+  setRunning(true);
+  startBtn.textContent = 'CORRIENDO!';
+  startBtn.disabled = true;
+  startBtn.style.background = '#666';
+  pauseBtn.classList.remove('hidden');
+  pauseBtn.textContent = 'PAUSA';
+  pauseBtn.classList.remove('paused');
+  // Se conserva la calibracion que tenia al perder
+  if (controlMode === 'tilt' && calibBeforeOver) {
+    isCalibrated = true;
+    calibrateBtn.textContent = 'RECALIBRAR';
+    calibrateBtn.classList.add('calibrated');
+  }
+}
+
 
 // ============================================================
 // PERMISOS DE ORIENTACION
@@ -109,7 +272,7 @@ function handleOrientation(event) {
   indicator.style.transform = 'translateX(-50%) rotate(' + rotation + 'deg)';
 
   // Enviar al servidor
-  socket.emit('phone:orientation', { x: normalized });
+  sendInput('orientation', { x: normalized });
 }
 
 // ============================================================
@@ -145,14 +308,14 @@ function activateNitro() {
   if (nitroActive) return;
   nitroActive = true;
   nitroBtn.classList.add('active');
-  socket.emit('phone:nitro', { active: true });
+  sendInput('nitro', { active: true });
 }
 
 function deactivateNitro() {
   if (!nitroActive) return;
   nitroActive = false;
   nitroBtn.classList.remove('active');
-  socket.emit('phone:nitro', { active: false });
+  sendInput('nitro', { active: false });
 }
 
 nitroBtn.addEventListener('touchstart', (e) => { e.preventDefault(); activateNitro(); });
@@ -177,7 +340,7 @@ function tryStart() {
     return;
   }
 
-  socket.emit('phone:start');
+  sendInput('start');
   setRunning(true);
   startBtn.textContent = 'CORRIENDO!';
   startBtn.disabled = true;
@@ -189,34 +352,20 @@ function tryStart() {
 }
 startBtn.addEventListener('click', tryStart);
 
-socket.on('game:started', () => {
-  continueBtn.classList.add('hidden');
-  setRunning(true);
-  statusEl.textContent = 'A huir!';
-  startBtn.textContent = 'CORRIENDO!';
-  startBtn.disabled = true;
-  startBtn.style.background = '#666';
-  pauseBtn.classList.remove('hidden');
-  pauseBtn.textContent = 'PAUSA';
-  pauseBtn.classList.remove('paused');
-  isPaused = false;
-
-  // El botón de calibrar sigue visible pero cambia de texto
-  calibrateBtn.textContent = 'RECALIBRAR';
-});
+socket.on('game:started', () => { phoneTransport = 'socket'; onGameStarted(); });
 
 // ============================================================
 // PAUSA
 // ============================================================
 pauseBtn.addEventListener('click', () => {
   if (isPaused) {
-    socket.emit('phone:resume');
+    sendInput('resume');
     pauseBtn.textContent = 'PAUSA';
     pauseBtn.classList.remove('paused');
     statusEl.textContent = 'A huir!';
     isPaused = false;
   } else {
-    socket.emit('phone:pause');
+    sendInput('pause');
     pauseBtn.textContent = 'REANUDAR';
     pauseBtn.classList.add('paused');
     statusEl.textContent = 'PAUSADO';
@@ -227,76 +376,24 @@ pauseBtn.addEventListener('click', () => {
 // ============================================================
 // GAME OVER
 // ============================================================
-socket.on('game:over', ({ score, distance }) => {
-  statusEl.textContent = 'Atrapado. Puntos: ' + Math.floor(score);
-  startBtn.textContent = 'REINTENTAR';
-  startBtn.disabled = false;
-  startBtn.style.background = '#0f0';
-  pauseBtn.classList.add('hidden');
-  isPaused = false;
-
-  setRunning(false);
-  steerTarget = 0; steerValue = 0;
-
-  // Al reiniciar con el giroscopio hay que recalibrar (para poder cambiar de postura)
-  calibBeforeOver = isCalibrated;
-  if (controlMode === 'tilt') {
-    isCalibrated = false;
-    calibrateBtn.textContent = 'CALIBRAR';
-    calibrateBtn.classList.remove('calibrated');
-    calibrationHint.textContent = 'Recalibra antes de la siguiente partida';
-  }
-});
+socket.on('game:over', (data) => { onGameOver(data); });
 
 // ============================================================
 // CONTINUAR VIENDO UN ANUNCIO (el anuncio se muestra en la pantalla grande)
 // ============================================================
-socket.on('game:over', (data) => {
-  if (data && data.canContinue) {
-    continueBtn.disabled = false;
-    continueBtn.textContent = '▶ VER ANUNCIO Y CONTINUAR';
-    continueBtn.classList.remove('hidden');
-  } else {
-    continueBtn.classList.add('hidden');
-  }
-});
+
 
 continueBtn.addEventListener('click', () => {
   continueBtn.disabled = true;
   continueBtn.textContent = 'Mira la pantalla...';
-  socket.emit('phone:continue-request');
+  sendInput('continue');
 });
 
-socket.on('game:ad-started', () => {
-  statusEl.textContent = 'Viendo el anuncio en la pantalla...';
-  continueBtn.disabled = true;
-  continueBtn.textContent = 'Mira la pantalla...';
-});
+socket.on('game:ad-started', () => { onAdStarted(); });
 
-socket.on('game:ad-failed', () => {
-  statusEl.textContent = 'No se pudo mostrar el anuncio. Prueba otra vez.';
-  continueBtn.disabled = false;
-  continueBtn.textContent = '▶ VER ANUNCIO Y CONTINUAR';
-});
+socket.on('game:ad-failed', () => { onAdFailed(); });
 
-socket.on('game:continued', () => {
-  continueBtn.classList.add('hidden');
-  statusEl.textContent = 'A huir!';
-  isPaused = false;
-  setRunning(true);
-  startBtn.textContent = 'CORRIENDO!';
-  startBtn.disabled = true;
-  startBtn.style.background = '#666';
-  pauseBtn.classList.remove('hidden');
-  pauseBtn.textContent = 'PAUSA';
-  pauseBtn.classList.remove('paused');
-  // Se conserva la calibracion que tenia al perder
-  if (controlMode === 'tilt' && calibBeforeOver) {
-    isCalibrated = true;
-    calibrateBtn.textContent = 'RECALIBRAR';
-    calibrateBtn.classList.add('calibrated');
-  }
-});
+socket.on('game:continued', () => { onGameContinued(); });
 
 // ============================================================
 // SELECTOR DE MODO
@@ -321,7 +418,7 @@ function selectMode(mode) {
   steerTarget = 0;
   steerValue = 0;
   indicator.style.transform = 'translateX(-50%) rotate(0deg)';
-  socket.emit('phone:orientation', { x: 0 });
+  sendInput('orientation', { x: 0 });
 
   modeScreen.classList.add('hidden');
   gameScreen.classList.remove('hidden');
@@ -347,7 +444,7 @@ changeModeBtn.addEventListener('click', () => {
   if (gameRunning) return;
   steerTarget = 0;
   steerValue = 0;
-  socket.emit('phone:orientation', { x: 0 });
+  sendInput('orientation', { x: 0 });
   controlMode = null;
   showModeSelector();
 });
@@ -398,7 +495,7 @@ setInterval(() => {
   if (Math.abs(steerValue - lastSteerSent) > 0.005) {
     lastSteerSent = steerValue;
     indicator.style.transform = 'translateX(-50%) rotate(' + (steerValue * 60) + 'deg)';
-    socket.emit('phone:orientation', { x: steerValue });
+    sendInput('orientation', { x: steerValue });
   }
 }, 16);
 
