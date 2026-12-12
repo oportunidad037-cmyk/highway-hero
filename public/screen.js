@@ -960,55 +960,84 @@ function buildPalm(group, s) {
 // ============================================================
 // FAROLAS
 // ============================================================
+// Las farolas se dibujaban en 8 llamadas cada una (~40 en total). Ahora las 7 piezas
+// se dibujan con un InstancedMesh por pieza (7 llamadas en total) + el sprite de brillo
+// por farola (no se puede instanciar). Los grupos logicos (posicion, lado, visible)
+// se conservan intactos: syncStreetLamps escribe las matrices de instancia desde
+// ellos en cada fotograma (ver syncInstancedWorld, llamado en animate antes de dibujar).
+// El brazo se espejaba con scale.x = -1; aqui se usa rotacion Y de 180 grados, que es
+// identica porque todas las piezas del brazo son simetricas en Z.
+let lampInstances = null;
+const _lampM1 = new THREE.Matrix4(), _lampM2 = new THREE.Matrix4();
+function getLampInstances() {
+  if (lampInstances) return lampInstances;
+  const s = getRoadsideShared();
+  const MAX = 8;   // el spawn no crea mas de 8 farolas
+  const mk = (geo, mat, cast) => {
+    const m = new THREE.InstancedMesh(geo, mat, MAX);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false;   // las instancias cubren toda la calle; el bound de la geometria no sirve
+    m.castShadow = !!cast;
+    m.count = 0;
+    scene.add(m);
+    return m;
+  };
+  lampInstances = {
+    base: mk(s.baseGeo, s.baseMat, false),
+    pole: mk(s.poleGeo, s.poleMat, true),
+    arm: mk(s.armGeo, s.poleMat, true),
+    head: mk(s.headGeo, s.headMat, false),
+    lens: mk(s.lensGeo, s.lensMat, false),
+    cone: mk(s.lampConeGeo, s.coneMat, false),
+    pool: mk(s.poolGeo, s.poolMat, false)
+  };
+  return lampInstances;
+}
+function syncStreetLamps() {
+  if (!lampInstances && !streetLamps.length) return;
+  const I = getLampInstances();
+  const n = Math.min(streetLamps.length, 8);
+  for (let i = 0; i < n; i++) {
+    const l = streetLamps[i];
+    const mir = l.position.x > 0;   // lado +1: el brazo apunta a -X
+    const set = (mesh, px, py, pz, rx) => {
+      if (!l.visible) { _lampM1.makeScale(0, 0, 0); }
+      else {
+        _lampM1.makeRotationY(mir ? Math.PI : 0);
+        _lampM2.makeRotationX(rx || 0);
+        _lampM1.multiply(_lampM2);
+        _lampM1.setPosition(l.position.x + (mir ? -px : px), l.position.y + py, l.position.z + (mir ? -pz : pz));
+      }
+      mesh.setMatrixAt(i, _lampM1);
+    };
+    set(I.base, 0, 0.07, 0, 0);
+    set(I.pole, 0, 2.5, 0, 0);
+    set(I.arm, 0, 0, 0, 0);
+    set(I.head, 1.45, 5.4, 0, 0);
+    set(I.lens, 1.45, 5.34, 0, 0);
+    set(I.cone, 1.45, 2.65, 0, 0);
+    set(I.pool, 1.45, 0.16, 0, -Math.PI / 2);
+  }
+  Object.values(I).forEach(m => { m.count = n; m.instanceMatrix.needsUpdate = true; });
+}
+
 function spawnStreetLamp(z) {
   const side = Math.random() < 0.5 ? -1 : 1;
   const group = new THREE.Group();
   const s = getRoadsideShared();
 
-  const base = new THREE.Mesh(s.baseGeo, s.baseMat);
-  base.position.y = 0.07;
-  group.add(base);
-
-  const pole = new THREE.Mesh(s.poleGeo, s.poleMat);
-  pole.position.y = 2.5;
-  pole.castShadow = true;
-  group.add(pole);
-
-  // Brazo + luminaria: se espejan para que siempre apunten hacia la carretera
-  const arm = new THREE.Group();
-  arm.scale.x = side > 0 ? -1 : 1;
-  group.add(arm);
-
-  const armMesh = new THREE.Mesh(s.armGeo, s.poleMat);
-  armMesh.castShadow = true;
-  arm.add(armMesh);
-
-  const head = new THREE.Mesh(s.headGeo, s.headMat);
-  head.position.set(1.45, 5.4, 0);
-  arm.add(head);
-
-  const lens = new THREE.Mesh(s.lensGeo, s.lensMat);
-  lens.position.set(1.45, 5.34, 0);
-  arm.add(lens);
-
-  // Efectos de luz (solo se notan en atardecer y noche: ver updateEnvironment)
+  // Las piezas se dibujan instanciadas (ver syncStreetLamps); aqui solo queda el
+  // sprite de brillo, que no se puede instanciar. El grupo sigue siendo la
+  // referencia logica de posicion/lado/visibilidad (reglas de bioma, reciclado).
   const glow = new THREE.Sprite(s.glowMat);
   glow.scale.set(1.8, 1.8, 1);
-  glow.position.set(1.45, 5.25, 0);
-  arm.add(glow);
-
-  const cone = new THREE.Mesh(s.lampConeGeo, s.coneMat);
-  cone.position.set(1.45, 2.65, 0);
-  arm.add(cone);
-
-  const pool = new THREE.Mesh(s.poolGeo, s.poolMat);
-  pool.rotation.x = -Math.PI / 2;
-  pool.position.set(1.45, 0.16, 0);
-  arm.add(pool);
+  glow.position.set(side > 0 ? -1.45 : 1.45, 5.25, 0);
+  group.add(glow);
 
   group.position.set(side * 4.5, -0.5, z);
   scene.add(group);
   streetLamps.push(group);
+  getLampInstances();   // crea los InstancedMesh al primer uso
 }
 
 // ============================================================
@@ -1529,11 +1558,12 @@ function spawnBillboard(z) {
   const poleGeo = new THREE.CylinderGeometry(0.08, 0.08, 4, 8);
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
 
-  for (let i = 0; i < 2; i++) {
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(i === 0 ? -0.8 : 0.8, 2, 0);
-    group.add(pole);
-  }
+  // Los dos postes en una sola malla (antes 2 llamadas)
+  const poles = new THREE.Mesh(mergeParts([
+    { geo: poleGeo, matrix: new THREE.Matrix4().makeTranslation(-0.8, 2, 0) },
+    { geo: poleGeo, matrix: new THREE.Matrix4().makeTranslation(0.8, 2, 0) }
+  ]), poleMat);
+  group.add(poles);
 
   const boardGeo = new THREE.BoxGeometry(2.2, 1.2, 0.1);
   const boardColors = [0xff3366, 0x33ff66, 0x3366ff, 0xffff33, 0xff33ff];
@@ -1546,13 +1576,13 @@ function spawnBillboard(z) {
   board.castShadow = true;
   group.add(board);
 
+  // Las 5 letras en una sola malla (antes 5 llamadas)
+  const letterGeo = new THREE.BoxGeometry(0.25, 0.3, 0.02);
   const textMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  for (let i = 0; i < 5; i++) {
-    const letterGeo = new THREE.BoxGeometry(0.25, 0.3, 0.02);
-    const letter = new THREE.Mesh(letterGeo, textMat);
-    letter.position.set(-0.7 + i * 0.35, 3.5, 0.06);
-    group.add(letter);
-  }
+  const letters = new THREE.Mesh(mergeParts(
+    [0, 1, 2, 3, 4].map(i => ({ geo: letterGeo, matrix: new THREE.Matrix4().makeTranslation(-0.7 + i * 0.35, 3.5, 0.06) }))
+  ), textMat);
+  group.add(letters);
 
   group.position.set(side * 7, -0.5, z);
   group.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
@@ -1669,6 +1699,20 @@ function getFacadeShared() {
   return getFacadeShared.cache;
 }
 
+// Reagrupa la caja para dibujarla en 2 llamadas en vez de 6: caras laterales (pared)
+// en el grupo 0 y techo/suelo en el grupo 1. No toca vertices ni UVs, solo el indice.
+// (Orden de caras de BoxGeometry: +x, -x, +y, -y, +z, -z; 6 indices por cara.)
+function regroupFacadeBox(geo) {
+  const idx = geo.index.array;
+  const ni = new Uint16Array(36);
+  [0, 1, 4, 5, 2, 3].forEach((f, k) => { for (let j = 0; j < 6; j++) ni[k * 6 + j] = idx[f * 6 + j]; });
+  geo.setIndex(new THREE.BufferAttribute(ni, 1));
+  geo.clearGroups();
+  geo.addGroup(0, 24, 0);
+  geo.addGroup(24, 12, 1);
+  return geo;
+}
+
 // Ajusta los UV de la caja para que la textura encaje en numero entero de ventanas
 function applyFacadeUV(geo, w, h, d) {
   const uv = geo.attributes.uv;
@@ -1706,8 +1750,9 @@ function makeBuilding(z, row, side) {
 
   const buildingGeo = new THREE.BoxGeometry(width, height, depth);
   applyFacadeUV(buildingGeo, width, height, depth);
+  regroupFacadeBox(buildingGeo);   // 2 llamadas (paredes + techo/suelo) en vez de 6
   // Orden de caras de BoxGeometry: +x, -x, +y (techo), -y, +z, -z
-  const building = new THREE.Mesh(buildingGeo, [wall, wall, shared.roofMat, shared.roofMat, wall, wall]);
+  const building = new THREE.Mesh(buildingGeo, [wall, shared.roofMat]);
   building.position.set(side * (innerX + width / 2), -0.5 + height / 2, z);
   building.castShadow = false;       // con la luz casi cenital sus sombras no llegan a la calle
   building.receiveShadow = true;
@@ -1755,42 +1800,80 @@ function spawnBuildingRows() {
 // ============================================================
 // SEMÁFOROS
 // ============================================================
+// ============================================================
+// SEMAFOROS INSTANCIADOS
+// Antes: 6 llamadas por semaforo (poste, brazo, caja y 3 luces sueltas, con geometrias
+// y materiales nuevos en cada spawn). Ahora: un InstancedMesh por pieza (4 en total);
+// las 3 luces comparten un InstancedMesh con color por instancia (la activa en su
+// color, las demas en gris apagado). La luz activa es fija por semaforo (no cicla).
+// Los grupos logicos se conservan: syncTrafficLights escribe las matrices desde ellos.
+let lightInstances = null;
+const _lightM1 = new THREE.Matrix4();
+const _lightCol = new THREE.Color();
+function getLightInstances() {
+  if (lightInstances) return lightInstances;
+  const MAX = 8;
+  const mk = (geo, mat, count) => {
+    const m = new THREE.InstancedMesh(geo, mat, count);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false;
+    m.count = 0;
+    scene.add(m);
+    return m;
+  };
+  lightInstances = {
+    pole: mk(new THREE.CylinderGeometry(0.05, 0.05, 3, 8), new THREE.MeshStandardMaterial({ color: 0x333333 }), MAX),
+    arm: mk(new THREE.BoxGeometry(1.5, 0.08, 0.08), new THREE.MeshStandardMaterial({ color: 0x333333 }), MAX),
+    box: mk(new THREE.BoxGeometry(0.2, 0.5, 0.15), new THREE.MeshStandardMaterial({ color: 0x111111 }), MAX),
+    spheres: mk(new THREE.SphereGeometry(0.06, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX * 3)
+  };
+  return lightInstances;
+}
+function syncTrafficLights() {
+  if (!lightInstances && !trafficLights.length) return;
+  const I = getLightInstances();
+  const n = Math.min(trafficLights.length, 8);
+  const colors = [0xff0000, 0xffff00, 0x00ff00];
+  for (let i = 0; i < n; i++) {
+    const t = trafficLights[i];
+    const ax = t.position.x > 0 ? -1 : 1;   // brazo/caja/luces van hacia la carretera
+    const put = (mesh, slot, x, y, z) => {
+      if (!t.visible) _lightM1.makeScale(0, 0, 0);
+      else { _lightM1.identity(); _lightM1.setPosition(t.position.x + x, t.position.y + y, t.position.z + z); }
+      mesh.setMatrixAt(slot, _lightM1);
+    };
+    put(I.pole, i, 0, 1.5, 0);
+    put(I.arm, i, ax * 0.75, 3, 0);
+    put(I.box, i, ax * 1.5, 3, 0);
+    for (let j = 0; j < 3; j++) {
+      put(I.spheres, i * 3 + j, ax * 1.5, 3 + 0.15 - j * 0.15, 0.08);
+      _lightCol.setHex(j === t.userData.activeIndex ? colors[j] : 0x222222);
+      I.spheres.setColorAt(i * 3 + j, _lightCol);
+    }
+  }
+  I.pole.count = n; I.arm.count = n; I.box.count = n; I.spheres.count = n * 3;
+  I.pole.instanceMatrix.needsUpdate = true;
+  I.arm.instanceMatrix.needsUpdate = true;
+  I.box.instanceMatrix.needsUpdate = true;
+  I.spheres.instanceMatrix.needsUpdate = true;
+  if (I.spheres.instanceColor) I.spheres.instanceColor.needsUpdate = true;
+}
+
 function spawnTrafficLight(z) {
   const side = Math.random() < 0.5 ? -1 : 1;
   const group = new THREE.Group();
-
-  const poleGeo = new THREE.CylinderGeometry(0.05, 0.05, 3, 8);
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
-  const pole = new THREE.Mesh(poleGeo, poleMat);
-  pole.position.y = 1.5;
-  group.add(pole);
-
-  const armGeo = new THREE.BoxGeometry(1.5, 0.08, 0.08);
-  const armMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
-  const arm = new THREE.Mesh(armGeo, armMat);
-  arm.position.set(side > 0 ? -0.75 : 0.75, 3, 0);
-  group.add(arm);
-
-  const boxGeo = new THREE.BoxGeometry(0.2, 0.5, 0.15);
-  const boxMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
-  const box = new THREE.Mesh(boxGeo, boxMat);
-  box.position.set(side > 0 ? -1.5 : 1.5, 3, 0);
-  group.add(box);
-
-  const lightColors = [0xff0000, 0xffff00, 0x00ff00];
-  const activeIndex = Math.floor(Math.random() * 3);
-  lightColors.forEach((color, i) => {
-    const lightGeo = new THREE.SphereGeometry(0.06, 8, 8);
-    const isActive = i === activeIndex;
-    const lightMat = new THREE.MeshBasicMaterial({ color: isActive ? color : 0x222222 });
-    const lightMesh = new THREE.Mesh(lightGeo, lightMat);
-    lightMesh.position.set(side > 0 ? -1.5 : 1.5, 3 + 0.15 - i * 0.15, 0.08);
-    group.add(lightMesh);
-  });
-
+  group.userData.activeIndex = Math.floor(Math.random() * 3);   // luz activa fija (no cicla)
   group.position.set(side * 3.4, -0.5, z);
   scene.add(group);
   trafficLights.push(group);
+  getLightInstances();   // crea los InstancedMesh al primer uso
+}
+
+// Escribe las matrices de los meshes instanciados (farolas, semaforos) desde los
+// grupos logicos. Se llama en cada fotograma antes de dibujar (ver animate).
+function syncInstancedWorld() {
+  syncStreetLamps();
+  syncTrafficLights();
 }
 
 // ============================================================
@@ -3868,7 +3951,8 @@ function makeFacadeBox(width, height, depth, wallMat) {
   const shared = getFacadeShared();
   const geo = new THREE.BoxGeometry(width, height, depth);
   applyFacadeUV(geo, width, height, depth);
-  const mesh = new THREE.Mesh(geo, [wallMat, wallMat, shared.roofMat, shared.roofMat, wallMat, wallMat]);
+  regroupFacadeBox(geo);   // 2 llamadas (paredes + techo/suelo) en vez de 6
+  const mesh = new THREE.Mesh(geo, [wallMat, shared.roofMat]);
   mesh.position.y = height / 2;
   return mesh;
 }
@@ -4158,7 +4242,7 @@ function recycleBuilding(b) {
     b.position.z = z;
     const shared = getFacadeShared();
     const wall = shared.mats[Math.floor(Math.random() * shared.mats.length)];
-    b.material = [wall, wall, shared.roofMat, shared.roofMat, wall, wall];
+    b.material = [wall, shared.roofMat];
     return;
   }
   const nb = makeLot(z, u.row, u.side, biome);             // otro lote (variedad o cambio de tramo)
@@ -5156,6 +5240,7 @@ function animate() {
   pumpStateQueue();
   hhLocalTick();              // en modo local la simulacion corre aqui, no en la cola
   updateGameOver();           // solo hace algo durante la secuencia de game over
+  syncInstancedWorld();       // farolas y semaforos instanciados, desde sus grupos logicos
   renderer.render(scene, camera);
 }
 
