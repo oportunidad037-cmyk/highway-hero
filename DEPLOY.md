@@ -6,7 +6,7 @@ highway-hero/
 ├─ app/index.js        (servidor v2.1: estaticos + senalizacion WebRTC; el juego ya no se simula aqui)
 ├─ public/
 │   ├─ screen.html     <-- TU screen.html (no incluido aquí, copia el tuyo)
-│   ├─ screen.js       (v3.16, modo local + rendimiento en movil)
+│   ├─ screen.js       (v3.17, modo local + rendimiento en movil)
 │   ├─ game-engine.js  (la simulacion del juego, compartida entre servidor y pantalla)
 │   ├─ phone.html
 │   └─ phone.js
@@ -45,6 +45,13 @@ Importante: si tu screen.html carga three.js desde un archivo local, cópialo ta
 - Anuncios reales (AdSense, etc.) requieren dominio propio; se puede conectar después en Render > Custom Domains.
 
 ## Modo local (v3.15, diciembre 2026)
+
+## Segunda ronda de rendimiento movil (v3.17, diciembre 2026)
+- Dato real del telefono de Walter: 25 FPS en calidad MINIMA (sin sombras y 60% de resolucion): el relleno de pixeles no era el cuello de botella, el coste es de CPU (llamadas de dibujo). Bajar la resolucion solo emborronaba.
+- Niveles tactiles nuevos (sacrificio en orden sombras -> densidad -> resolucion): COMPLETA solo a mano con Q (sombras 512 PCF); MEDIA es el inicio tactil, SIN sombras (los coches ya llevan sombra de contacto) y resolucion 100%; BAJA sin nubes y 90%; MINIMA sin nubes y 85% (piso, antes 60%). El gobernador tactil baja de nivel recien sobre 30 ms. Escritorio sin cambios.
+- Mas fusion de piezas: arboles y marquesinas/autobus con color por vertice, nubes instanciadas (16 -> 6 llamadas), azoteas instanciadas (aires/antenas/luces en 3 llamadas), cono/charco/brillo de farolas escondidos de dia (opacidad 0).
+- Topes de densidad en tactil (arboles 10, peatones 5, paradas 2, vallas 2, pasos 2): en partidas largas las llamadas ya no crecen. Escritorio conserva los topes anteriores.
+- Los scripts llevan query de version (?v=3.17) para que el telefono no sirva codigo viejo de cache tras un despliegue. Al publicar una version nueva, subir el numero en screen.html/phone.html y en la cabecera de screen.js.
 
 ## Rendimiento en movil como pantalla (v3.16, diciembre 2026)
 - En dispositivos tactiles el pixelRatio base es 1.0 (antes hasta 1.5x): el mayor ahorro de render; el telefono sigue viendose nitido. El escritorio ya era 1.0, no cambia.

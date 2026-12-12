@@ -1,6 +1,8 @@
 // ============================================================
 // HIGHWAY HERO - Cliente de pantalla (Three.js)
-// Version 3.16 - Rendimiento en movil como pantalla: pixelRatio 1.0 en tactil, el gobernador vuelve a subir si sobra FPS.
+// Version 3.17 - Segunda ronda movil: sombras apagadas en tactil desde el nivel inicial (los coches ya
+// llevan sombra de contacto), el gobernador ya no destruye la resolucion (piso 0.85), mas fusion de
+// piezas (arboles, marquesinas, nubes y azoteas instanciadas) y topes de densidad en tactil.
 // (v3.15) - Modo local: el juego corre en la pantalla (WebRTC directo con el telefono, relevo por servidor).
 // (v3.14) - Modelos GLB reales (Kenney Car Kit 3.1, CC0) para el jugador y el trafico; color sRGB + ACES.
 // (v3.13) - Movil: sin MSAA y direccion tactil mas rapida (menos retraso al girar).
@@ -33,6 +35,7 @@ let playerCar, trafficCars = {}, policeCars = {}, nitroPicks = {}, healthPicks =
 let heliObjs = {};   // helicopteros (v3.7), por id
 let tankObjs = {}, shellObjs = {};   // tanques y proyectiles (v3.8), por id
 let buildings = [], clouds = [], stars = [], trafficLights = [], laneMarks = [];
+let cloudInstances = null;   // InstancedMesh de nubes (v3.17); clouds guarda solo la logica (posicion/deriva)
 let trees = [], streetLamps = [], pedestrians = [], busStops = [], billboards = [], crosswalks = [];
 let gameRunning = false;
 let buildingSpawnTimer = 0;
@@ -562,21 +565,61 @@ function createStars() {
 }
 
 // ============================================================
-// NUBES
+// NUBES (v3.17: instanciadas)
+// Antes: 16 nubes = 16 llamadas, cada una con su geometria unica. Ahora hay 6 plantillas
+// (4 cumulos + 2 cirros) y un InstancedMesh por plantilla (6 llamadas); cada nube logica
+// guarda posicion/deriva/escala/rotacion y syncClouds escribe su matriz cada fotograma.
+// Mismo estilo y mismos materiales compartidos (el tinte por hora del dia sigue igual);
+// las siluetas se repiten con distinta escala/rotacion, imperceptible con niebla a esa
+// distancia. Las plantillas usan un RNG local para no alterar la secuencia de Math.random
+// con la que se genera el resto del mundo.
 // ============================================================
 function createClouds() {
+  const cm = getCloudMats();
+  const templates = [];
+  for (let i = 0; i < 4; i++) templates.push({ geo: createCloudGeometry(false, 1000 + i * 77), mat: cm.mat, slots: [] });
+  for (let i = 0; i < 2; i++) templates.push({ geo: createCloudGeometry(true, 5000 + i * 131), mat: cm.cirrusMat, slots: [] });
+  let rotSeed = 4242;
+  const rotRnd = () => { rotSeed = (rotSeed * 1103515245 + 12345) & 0x7fffffff; return rotSeed / 0x7fffffff; };
   for (let i = 0; i < 16; i++) {
     const cirrus = i >= 12;                 // las 4 ultimas son cirros altos y finos
-    const cloud = createCloud(cirrus ? 'cirrus' : undefined);
+    const t = templates[cirrus ? 4 + (i % 2) : i % 4];
+    const cloud = new THREE.Object3D();
     cloud.position.set(
       (Math.random() - 0.5) * 100,
       (cirrus ? 22 : 15) + Math.random() * 10,
       -50 - Math.random() * 200
     );
+    cloud.scale.setScalar(cirrus ? 2.4 + Math.random() * 1.2 : 1.4 + Math.random() * 0.8);
+    cloud.rotation.y = rotRnd() * Math.PI * 2;
     cloud.userData.driftSpeed = 0.005 + Math.random() * 0.01;
-    scene.add(cloud);
+    cloud.userData.template = t;
+    cloud.userData.slot = t.slots.length;
+    t.slots.push(cloud);
     clouds.push(cloud);
   }
+  cloudInstances = templates.map(t => {
+    const m = new THREE.InstancedMesh(t.geo, t.mat, Math.max(1, t.slots.length));
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false;   // las instancias cubren todo el cielo
+    m.count = t.slots.length;
+    t.mesh = m;
+    scene.add(m);
+    return m;
+  });
+  syncClouds();
+}
+
+const _cloudM = new THREE.Matrix4();
+function syncClouds() {
+  if (!cloudInstances) return;
+  clouds.forEach(cloud => {
+    const t = cloud.userData.template;
+    if (!t || !t.mesh) return;
+    _cloudM.compose(cloud.position, cloud.quaternion, cloud.scale);
+    t.mesh.setMatrixAt(cloud.userData.slot, _cloudM);
+  });
+  cloudInstances.forEach(m => { m.instanceMatrix.needsUpdate = true; });
 }
 
 // Materiales compartidos de las nubes. Cada nube es UNA malla fusionada con color por vertice
@@ -591,12 +634,14 @@ function getCloudMats() {
   return getCloudMats.cache;
 }
 
-function createCloud(kind) {
+// Geometria de una plantilla de nube: UNA malla fusionada con color por vertice
+// (abajo sombreada y azulada, arriba clara = volumen). RNG local con semilla.
+function createCloudGeometry(cirrus, seed) {
   const cm = getCloudMats();
-  const cirrus = kind === 'cirrus';
   const parts = [];
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
-  const rnd = Math.random;
+  let sd = seed >>> 0;
+  const rnd = () => { sd = (sd * 1103515245 + 12345) & 0x7fffffff; return sd / 0x7fffffff; };
   const puff = (x, y, z, sx, sy, sz) => {
     m4.compose(p.set(x, y, z), q, s.set(sx, sy, sz));
     parts.push({ geo: cm.geo, matrix: m4.clone() });
@@ -634,10 +679,7 @@ function createCloud(kind) {
     col[i * 3 + 2] = base + 0.2 + (0.8 - base) * k;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const group = new THREE.Group();
-  group.add(new THREE.Mesh(geo, cirrus ? cm.cirrusMat : cm.mat));
-  group.scale.setScalar(cirrus ? 2.4 + rnd() * 1.2 : 1.4 + rnd() * 0.8);
-  return group;
+  return geo;
 }
 
 // ============================================================
@@ -886,17 +928,19 @@ function getRoadsideShared() {
   return getRoadsideShared.cache;
 }
 
-// Cada arbol se construye con un lote: troncos, copas y hojas se fusionan por material (3-4 mallas por arbol)
+// Cada arbol se construye con un lote de color por vertice (v3.17): troncos y copas se
+// fusionan en 2 mallas por arbol (antes 3-5, una por material). Mismos colores y formas.
 function addTreeMeshes(group, B) {
   B.build().forEach(it => {
     const mesh = new THREE.Mesh(it.geo, it.mat);
     mesh.castShadow = true;
+    mesh.matrixAutoUpdate = false;   // geometria ya transformada, malla en el origen del grupo
     group.add(mesh);
   });
 }
 
 function buildBroadleaf(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   B.add(s.trunkGeo, s.trunkMat, { y: 0.55, sy: 1.1 });
   for (let i = 0; i < 4; i++) {
     const size = 0.5 + Math.random() * 0.3;
@@ -909,7 +953,7 @@ function buildBroadleaf(group, s) {
 }
 
 function buildConifer(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   B.add(s.trunkGeo, s.trunkMat, { y: 0.3, sx: 0.8, sy: 0.6, sz: 0.8 });
   const tiers = 3 + Math.floor(Math.random() * 2);
   for (let i = 0; i < tiers; i++) {
@@ -921,7 +965,7 @@ function buildConifer(group, s) {
 
 // Pino con nieve (v3.9): cada piso verde lleva encima un cono blanco
 function buildSnowPine(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   B.add(s.trunkGeo, s.trunkMat, { y: 0.3, sx: 0.8, sy: 0.6, sz: 0.8 });
   const tiers = 3 + Math.floor(Math.random() * 2);
   for (let i = 0; i < tiers; i++) {
@@ -933,7 +977,7 @@ function buildSnowPine(group, s) {
 }
 
 function buildPalm(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   const bend = (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35);
   const segs = 5, segH = 0.42;
   let px = 0, py = 0;
@@ -1019,6 +1063,13 @@ function syncStreetLamps() {
     set(I.pool, 1.45, 0.16, 0, -Math.PI / 2);
   }
   Object.values(I).forEach(m => { m.count = n; m.instanceMatrix.needsUpdate = true; });
+  // v3.17: de dia el cono, el charco y el brillo tienen opacidad 0 pero igual se enviaban
+  // a dibujar (2 llamadas instanciadas + 1 sprite por farola). Se esconden hasta el atardecer.
+  const rs = getRoadsideShared();
+  I.cone.visible = rs.coneMat.opacity > 0.01;
+  I.pool.visible = rs.poolMat.opacity > 0.01;
+  const glowOn = rs.glowMat.opacity > 0.01;
+  streetLamps.forEach(l => { if (l.children[0]) l.children[0].visible = glowOn; });
 }
 
 function spawnStreetLamp(z) {
@@ -1084,6 +1135,7 @@ function createPerson(lite) {
   const mesh = (B, cast) => {
     const m = new THREE.Mesh(B.build()[0].geo, s.personMat);
     m.castShadow = cast;
+    m.matrixAutoUpdate = false;   // geometria ya transformada; lo que se mueve es el pivote
     return m;
   };
 
@@ -1255,7 +1307,9 @@ function getStopShared() {
 function getShelterTemplate() {
   if (getShelterTemplate.cache) return getShelterTemplate.cache;
   const s = getStopShared();
-  const B = createBatcher();
+  // v3.17: lote de color por vertice: techo/banco/papelera se fusionan en 1 malla
+  // (antes 4); quedan metal, cartel, cristal, luz y poste. 9 -> 6 mallas por parada.
+  const B = createLotBatcher();
   [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(p => B.add(s.postGeo, s.metalMat, { x: p[0], y: 1.1, z: p[1] * 0.38 }));
   B.add(s.roofGeo, s.roofMat, { y: 2.22, z: 0.02, rx: 0.04 });
   B.add(s.lightGeo, s.lightMat, { y: 2.17, z: -0.2 });
@@ -1270,9 +1324,10 @@ function getShelterTemplate() {
   B.add(s.signGeo, s.signMat, { x: 1.35, y: 2.4, z: 0.2, ry: Math.PI / 2 });
   B.add(s.binGeo, s.binMat, { x: -1.35, y: 0.25, z: 0.25 });
   B.add(s.binLidGeo, s.binLidMat, { x: -1.35, y: 0.52, z: 0.25 });
-  const casts = (m) => m === s.metalMat || m === s.roofMat || m === s.woodMat || m === s.binMat;
+  // Proyectan sombra el metal y la malla fusionada de colores lisos (techo/banco/papelera);
+  // no el cristal, el cartel, la luz ni el poster.
   const items = B.build();
-  items.forEach(it => { it.shadow = casts(it.mat); });
+  items.forEach(it => { it.shadow = !(it.mat === 'poster' || it.mat === s.glassMat || it.mat === s.signMat || it.mat === s.lightMat); });
   getShelterTemplate.cache = items;
   return items;
 }
@@ -1287,6 +1342,7 @@ function spawnBusStop(z) {
   getShelterTemplate().forEach(it => {
     const mesh = new THREE.Mesh(it.geo, it.mat === 'poster' ? poster : it.mat);
     mesh.castShadow = it.shadow;
+    mesh.matrixAutoUpdate = false;   // geometria ya transformada, malla en el origen del grupo
     group.add(mesh);
   });
 
@@ -1761,22 +1817,16 @@ function makeBuilding(z, row, side) {
   building.userData.d = depth;
   building.userData.biome = 'city';
 
-  // Detalles de azotea: aire acondicionado (fila delantera) y antena con luz roja en los edificios altos
-  // (la caja y el mastil van fusionados en una sola malla)
-  const props = [];
-  const roofPart = (geo, x, y, z) => props.push({ geo: geo, matrix: new THREE.Matrix4().makeTranslation(x, y, z) });
+  // Detalles de azotea: aire acondicionado (fila delantera) y antena con luz roja en los
+  // edificios altos. v3.17: ya no son mallas hijas (1-2 llamadas por edificio); se guardan
+  // los datos y syncBuildingProps los dibuja instanciados (3 llamadas en total).
   if (!back && Math.random() < 0.7) {
-    roofPart(new THREE.BoxGeometry(0.35 + Math.random() * 0.25, 0.2, 0.35 + Math.random() * 0.25),
-      (Math.random() - 0.5) * width * 0.5, height / 2 + 0.1, (Math.random() - 0.5) * depth * 0.5);
+    building.userData.propAC = {
+      w: 0.35 + Math.random() * 0.25, d: 0.35 + Math.random() * 0.25,
+      x: (Math.random() - 0.5) * width * 0.5, y: height / 2 + 0.1, z: (Math.random() - 0.5) * depth * 0.5
+    };
   }
-  const hasAntenna = height > 7 && Math.random() < 0.6;
-  if (hasAntenna) roofPart(new THREE.CylinderGeometry(0.015, 0.015, 1.2, 5), 0, height / 2 + 0.6, 0);
-  if (props.length) building.add(new THREE.Mesh(mergeParts(props), shared.propMat));
-  if (hasAntenna) {
-    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 6), shared.antennaLightMat);
-    tip.position.set(0, height / 2 + 1.2, 0);
-    building.add(tip);
-  }
+  if (height > 7 && Math.random() < 0.6) building.userData.propAntenna = height / 2;
 
   return building;
 }
@@ -1795,6 +1845,59 @@ function spawnBuildingRows() {
       z += b.userData.d + 1.5 + Math.random() * 4;
     }
   });
+}
+
+// Azoteas instanciadas (v3.17): aires acondicionados, mastiles de antena y luces rojas de
+// todos los edificios de ciudad en 3 llamadas. Los edificios de lote (biomas) no llevan
+// estos datos y se saltan. syncBuildingProps corre cada fotograma desde syncInstancedWorld.
+let buildingPropInstances = null;
+const _propM = new THREE.Matrix4(), _propQ = new THREE.Quaternion(), _propP = new THREE.Vector3(), _propS = new THREE.Vector3();
+function getBuildingPropInstances() {
+  if (buildingPropInstances) return buildingPropInstances;
+  const shared = getFacadeShared();
+  const MAX = 96;   // mas que el numero de edificios en las dos filas
+  const mk = (geo, mat) => {
+    const m = new THREE.InstancedMesh(geo, mat, MAX);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false;   // las instancias cubren toda la calle
+    m.count = 0;
+    scene.add(m);
+    return m;
+  };
+  buildingPropInstances = {
+    ac: mk(new THREE.BoxGeometry(1, 0.2, 1), shared.propMat),
+    mast: mk(new THREE.CylinderGeometry(0.015, 0.015, 1.2, 5), shared.propMat),
+    tip: mk(new THREE.SphereGeometry(0.05, 6, 6), shared.antennaLightMat)
+  };
+  return buildingPropInstances;
+}
+function syncBuildingProps() {
+  if (!buildingPropInstances && !buildings.length) return;
+  const I = getBuildingPropInstances();
+  let na = 0, nm = 0;
+  buildings.forEach(b => {
+    const u = b.userData;
+    if (u.propAC && na < 96) {
+      _propP.set(b.position.x + u.propAC.x, b.position.y + u.propAC.y, b.position.z + u.propAC.z);
+      _propS.set(u.propAC.w, 1, u.propAC.d);
+      _propM.compose(_propP, _propQ, _propS);
+      I.ac.setMatrixAt(na++, _propM);
+    }
+    if (u.propAntenna !== undefined && nm < 96) {
+      _propS.set(1, 1, 1);
+      _propP.set(b.position.x, b.position.y + u.propAntenna + 0.6, b.position.z);
+      _propM.compose(_propP, _propQ, _propS);
+      I.mast.setMatrixAt(nm, _propM);
+      _propP.y += 0.6;
+      _propM.compose(_propP, _propQ, _propS);
+      I.tip.setMatrixAt(nm, _propM);
+      nm++;
+    }
+  });
+  I.ac.count = na; I.mast.count = nm; I.tip.count = nm;
+  I.ac.instanceMatrix.needsUpdate = true;
+  I.mast.instanceMatrix.needsUpdate = true;
+  I.tip.instanceMatrix.needsUpdate = true;
 }
 
 // ============================================================
@@ -1874,6 +1977,8 @@ function spawnTrafficLight(z) {
 function syncInstancedWorld() {
   syncStreetLamps();
   syncTrafficLights();
+  syncClouds();
+  syncBuildingProps();
 }
 
 // ============================================================
@@ -3105,7 +3210,7 @@ function getBusTemplate() {
   if (getBusTemplate.cache) return getBusTemplate.cache;
   const shared = getCarShared();
   const v = getVehicleShared();
-  const B = createBatcher();
+  const B = createLotBatcher();   // v3.17: techo y partes negras se fusionan por color de vertice
   B.add(v.lowerGeo, v.busPaint, { y: 0.27 });
   B.add(v.upperGeo, v.busPaint, { y: 0.58 });
   B.add(v.roofGeo, v.roofMat, { y: 0.7325 });
@@ -3129,9 +3234,12 @@ function getBusTemplate() {
       B.add(v.flasherGeo, v.flashRed, { x: s * 0.12, y: 0.68, z: zz });
     });
   });
-  const casts = (m) => m === v.busPaint || m === v.roofMat;
+  // Proyectan sombra la carroceria amarilla y la malla fusionada (techo/partes negras);
+  // no cristales, rotulos, luces ni interiores.
   const items = B.build();
-  items.forEach(it => { it.shadow = casts(it.mat); });
+  items.forEach(it => {
+    it.shadow = it.mat === v.busPaint || it.mat === getLotMat(false) || it.mat === getLotMat(true);
+  });
   getBusTemplate.cache = items;
   return items;
 }
@@ -3146,6 +3254,7 @@ function createSchoolBus() {
   getBusTemplate().forEach(it => {
     const mesh = new THREE.Mesh(it.geo, it.mat);
     mesh.castShadow = it.shadow;
+    mesh.matrixAutoUpdate = false;   // geometria ya transformada, malla en el origen del grupo
     if (it.tag === 'beam') {
       mesh.visible = false;
       beams.push(mesh);
@@ -4256,13 +4365,13 @@ function recycleBuilding(b) {
 
 // ---------- Arboles por bioma ----------
 function buildCactus(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   addSaguaroParts(B, 0, 0, 1);
   addTreeMeshes(group, B);
 }
 
 function buildDeadTree(group, s) {
-  const B = createBatcher();
+  const B = createLotBatcher();
   const bark = getFlatMat(0x6b5a48);
   B.add(new THREE.CylinderGeometry(0.07, 0.13, 1.6, 6), bark, { y: 0.8 });
   for (let i = 0; i < 3; i++) {
@@ -5000,27 +5109,29 @@ function updateScene(state) {
     }
   }
 
-  // Spawns dinámicos
+  // Spawns dinámicos. v3.17: en tactil los topes son los de la escena inicial (densidad):
+  // sin esto, en partidas largas las llamadas crecian (16 arboles, 8 peatones, 3 paradas...)
+  // y el telefono se iba frenando. Escritorio conserva los topes de siempre.
   buildingSpawnTimer += worldSpeed;
   if (buildingSpawnTimer > 50) { buildingSpawnTimer = 0; spawnTrafficLight(-60); }
 
   treeSpawnTimer += worldSpeed;
-  if (treeSpawnTimer > 40) { treeSpawnTimer = 0; if (trees.length < 16) spawnTree(-80); }
+  if (treeSpawnTimer > 40) { treeSpawnTimer = 0; if (trees.length < (IS_TOUCH ? 10 : 16)) spawnTree(-80); }
 
   lampSpawnTimer += worldSpeed;
   if (lampSpawnTimer > 45) { lampSpawnTimer = 0; if (streetLamps.length < 8) spawnStreetLamp(-80); }
 
   pedestrianSpawnTimer += worldSpeed;
-  if (pedestrianSpawnTimer > 35) { pedestrianSpawnTimer = 0; if (pedestrians.length < 8) spawnPedestrian(-80); }
+  if (pedestrianSpawnTimer > 35) { pedestrianSpawnTimer = 0; if (pedestrians.length < (IS_TOUCH ? 5 : 8)) spawnPedestrian(-80); }
 
   busStopSpawnTimer += worldSpeed;
-  if (busStopSpawnTimer > 100) { busStopSpawnTimer = 0; if (busStops.length < 3) spawnBusStop(-80); }
+  if (busStopSpawnTimer > 100) { busStopSpawnTimer = 0; if (busStops.length < (IS_TOUCH ? 2 : 3)) spawnBusStop(-80); }
 
   billboardSpawnTimer += worldSpeed;
-  if (billboardSpawnTimer > 130) { billboardSpawnTimer = 0; if (billboards.length < 3) spawnBillboard(-80); }
+  if (billboardSpawnTimer > 130) { billboardSpawnTimer = 0; if (billboards.length < (IS_TOUCH ? 2 : 3)) spawnBillboard(-80); }
 
   crosswalkSpawnTimer += worldSpeed;
-  if (crosswalkSpawnTimer > 160) { crosswalkSpawnTimer = 0; if (crosswalks.length < 3) spawnCrosswalk(-80); }
+  if (crosswalkSpawnTimer > 160) { crosswalkSpawnTimer = 0; if (crosswalks.length < (IS_TOUCH ? 2 : 3)) spawnCrosswalk(-80); }
 
   // --- NUBES ---
   clouds.forEach(cloud => {
@@ -5123,10 +5234,19 @@ function pumpStateQueue() {
 }
 
 // ------------------------------------------------------------
-// CALIDAD ADAPTATIVA (v3.3, v3.16): si el equipo no llega a ~40 FPS baja un nivel de calidad solo;
+// CALIDAD ADAPTATIVA (v3.3, v3.16, v3.17): si el equipo no llega, baja un nivel de calidad solo;
 // si sobra rendimiento (promedio < 16 ms, mas de ~62 FPS, sostenido) vuelve a subir un nivel, hasta el
 // nivel inicial (movil 1, escritorio 0) y solo si el nivel actual lo puso el gobernador (no el usuario con Q).
-//   0 completa | 1 sombras 1024 sin suavizar | 2 + resolucion 75% | 3 sin sombras + resolucion 60%
+//   Escritorio (sin cambios): 0 completa | 1 sombras 1024 sin suavizar | 2 + resolucion 75% | 3 sin sombras + 60%
+//   Tactil (v3.17): el sacrificio va en orden sombras -> densidad -> resolucion, y la resolucion casi no baja:
+//     0 completa (solo a mano con Q): sombras 512 PCF, resolucion 100%
+//     1 media (inicio tactil): SIN sombras (los coches ya llevan sombra de contacto), resolucion 100%
+//     2 baja: sin sombras, sin nubes, resolucion 90%
+//     3 minima: sin sombras, sin nubes, resolucion 85%
+//   Dato real (telefono de Walter, v3.16): 25 FPS en MINIMA (sin sombras y 60% de resolucion): el relleno
+//   de pixeles no era el cuello de botella; bajar la resolucion solo emborronaba sin ganar velocidad.
+//   Por eso el piso tactil es 0.85 y el gobernador tactil baja de nivel recien sobre 30 ms (antes 25):
+//   no perseguir resolucion cuando el coste es de CPU (llamadas de dibujo).
 // La tecla Q cambia de nivel a mano (0 -> 1 -> 2 -> 3 -> 0).
 // ------------------------------------------------------------
 const QUALITY_NAMES = ['COMPLETA', 'MEDIA', 'BAJA', 'MINIMA'];
@@ -5135,26 +5255,30 @@ const perfGov = { level: 0, frames: 0, sum: 0, last: 0, lastChange: 0, runStart:
 function applyQuality(level) {
   perfGov.level = level;
   const dir = scene.getObjectByName('dirLight');
-  const shadowsOn = level < 3;
+  // v3.17: en tactil las sombras solo existen en COMPLETA (a mano con Q); el pase de sombras
+  // costaba ~la mitad del fotograma y los coches ya llevan sombra de contacto (blob).
+  const shadowsOn = IS_TOUCH ? level === 0 : level < 3;
   if (dir) {
     dir.castShadow = shadowsOn;
-    // v3.16: en tactil el mapa es 512 (antes 1024): el pase de sombras es ~la mitad del coste
-    // de cada fotograma y a 512 sigue viendose bien en una pantalla pequena. Escritorio sin cambios.
-    const size = level === 0 ? 2048 : IS_TOUCH ? 512 : 1024;
+    const size = IS_TOUCH ? 512 : level === 0 ? 2048 : 1024;
     if (dir.shadow.mapSize.x !== size) {
       dir.shadow.mapSize.set(size, size);
       if (dir.shadow.map) { dir.shadow.map.dispose(); dir.shadow.map = null; }
     }
   }
-  const type = level === 0 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  const type = !IS_TOUCH && level === 0 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   if (renderer.shadowMap.type !== type) {     // cambiar el tipo de sombra obliga a recompilar los materiales (una sola vez)
     renderer.shadowMap.type = type;
     scene.traverse((o) => { if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(m => { m.needsUpdate = true; }); } });
   }
-  // v3.16: pixelRatio base 1.0 en movil y escritorio. En movil era min(dpr,1.5): la mayor carga de
-  // render (hasta 2.25x pixeles); a 1.0 sigue nitido y el gobernador baja mas (0.75 / 0.6) si hace falta.
-  const base = 1;
-  renderer.setPixelRatio(base * (level >= 3 ? 0.6 : level === 2 ? 0.75 : 1));
+  // Densidad (solo tactil): en BAJA/MINIMA se esconden las nubes instanciadas.
+  if (cloudInstances) cloudInstances.forEach(m => { m.visible = !(IS_TOUCH && level >= 2); });
+  // v3.16: pixelRatio base 1.0. v3.17: en tactil el piso es 0.85 (antes 0.6): a 60% se veia
+  // borroso sin ganar FPS. Escritorio conserva 0.75 / 0.6.
+  const scale = IS_TOUCH
+    ? (level >= 3 ? 0.85 : level === 2 ? 0.9 : 1)
+    : (level >= 3 ? 0.6 : level === 2 ? 0.75 : 1);
+  renderer.setPixelRatio(scale);
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
@@ -5197,7 +5321,9 @@ function perfGovernor(now) {
   if (g.frames >= 120) {
     const avg = g.sum / g.frames;
     g.frames = 0; g.sum = 0;
-    if (avg > 25 && g.level < 3) setQuality(g.level + 1, true);   // por debajo de ~40 FPS
+    // v3.17: en tactil baja recien sobre 30 ms (~33 FPS): el coste dominante es de CPU
+    // (llamadas) y bajar resolucion no lo arregla, solo emborrona. Escritorio: 25 ms como antes.
+    if (avg > (IS_TOUCH ? 30 : 25) && g.level < 3) setQuality(g.level + 1, true);
     // v3.16: sobra rendimiento (mas de ~62 FPS sostenidos): recupera un nivel, hasta el inicial.
     // El margen es amplio (16 ms para subir frente a 25 ms para bajar) y hay 4 s de pausa tras cada
     // cambio, para no oscilar. Solo si el nivel actual lo puso el gobernador (g.auto).
