@@ -6,7 +6,7 @@ highway-hero/
 ├─ app/index.js        (servidor v2.1: estaticos + senalizacion WebRTC; el juego ya no se simula aqui)
 ├─ public/
 │   ├─ screen.html     <-- TU screen.html (no incluido aquí, copia el tuyo)
-│   ├─ screen.js       (v3.15, modo local)
+│   ├─ screen.js       (v3.16, modo local + rendimiento en movil)
 │   ├─ game-engine.js  (la simulacion del juego, compartida entre servidor y pantalla)
 │   ├─ phone.html
 │   └─ phone.js
@@ -45,6 +45,12 @@ Importante: si tu screen.html carga three.js desde un archivo local, cópialo ta
 - Anuncios reales (AdSense, etc.) requieren dominio propio; se puede conectar después en Render > Custom Domains.
 
 ## Modo local (v3.15, diciembre 2026)
+
+## Rendimiento en movil como pantalla (v3.16, diciembre 2026)
+- En dispositivos tactiles el pixelRatio base es 1.0 (antes hasta 1.5x): el mayor ahorro de render; el telefono sigue viendose nitido. El escritorio ya era 1.0, no cambia.
+- Los moviles arrancan en nivel de calidad 1 (sombras 1024, sin suavizar) en vez de COMPLETA; el gobernador sigue bajando si no llega a ~40 FPS y ahora vuelve a subir un nivel si sobra rendimiento (promedio < 16 ms sostenido), hasta el nivel inicial y solo si el nivel actual lo puso el gobernador (no un cambio manual con Q).
+- Medido en Chromium headless: ~580 draw calls y ~33.000 triangulos por fotograma en una escena tipica (518 meshes; edificios 137, paradas 108, farolas 35, arboles 31). La simulacion es despreciable (~0,005 ms por tick; el acumulador local esta limitado a 3 pasos por fotograma, sin espiral). El pase de sombras cuesta ~la mitad del fotograma: en tactil el mapa de sombras es 512 (antes 1024) en niveles 1-2; escritorio sin cambios.
+- Limpieza de asignaciones por fotograma en updateScene (Sets reutilizados, bucles for-in en vez de Object.keys, DOM cacheado, filtrado de semaforos en sitio): menos presion sobre el recolector de basura en el movil. Sin cambios en reglas, trafico, velocidades ni aspecto del juego.
 - El juego corre en la pantalla (navegador), no en el servidor: `public/game-engine.js` tiene la simulacion a 60 Hz y `screen.js` la ejecuta directamente. El telefono se conecta a la pantalla con WebRTC (canal de datos, mismo Wi-Fi, ~10-20 ms); el servidor solo sirve archivos y hace de senalizacion (oferta/respuesta/ICE por Socket.IO).
 - Si el canal directo falla o no se abre en 8 s, el juego sigue por el servidor como antes (plan B automatico, sin que el usuario haga nada). El teclado de la pantalla siempre responde al instante; el giroscopio/tilt con calibracion sigue igual. El carro NO vuelve solo al centro al soltar (asi lo pidio Walter).
 - WebRTC necesita contexto seguro: funciona en Render (HTTPS) y en localhost. En una IP local http://192.168.x.x puede bloquearse y el juego cae al plan B automaticamente.

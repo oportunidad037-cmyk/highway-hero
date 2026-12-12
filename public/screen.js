@@ -1,6 +1,8 @@
 // ============================================================
 // HIGHWAY HERO - Cliente de pantalla (Three.js)
-// Version 3.14 - Modelos GLB reales (Kenney Car Kit 3.1, CC0) para el jugador y el trafico; color sRGB + ACES.
+// Version 3.16 - Rendimiento en movil como pantalla: pixelRatio 1.0 en tactil, el gobernador vuelve a subir si sobra FPS.
+// (v3.15) - Modo local: el juego corre en la pantalla (WebRTC directo con el telefono, relevo por servidor).
+// (v3.14) - Modelos GLB reales (Kenney Car Kit 3.1, CC0) para el jugador y el trafico; color sRGB + ACES.
 // (v3.13) - Movil: sin MSAA y direccion tactil mas rapida (menos retraso al girar).
 // (v3.12) - Movil: resolucion nativa (hasta 1.5x) para que no se vea borroso + diagnostico con ?diag=1 (FPS, estados/s, ping).
 // (v3.11) - Listo para publicar: botones tactiles para jugar desde el movil, reconexion, identificador anonimo del navegador, mensajes de servidor lleno
@@ -2541,8 +2543,8 @@ function applyCarNightLights(night) {
     if (car && car.userData.beams) car.userData.beams.forEach(b => { b.visible = night; });
   };
   setBeams(playerCar);
-  Object.keys(trafficCars).forEach(id => setBeams(trafficCars[id]));
-  Object.keys(policeCars).forEach(id => setBeams(policeCars[id]));
+  for (const id in trafficCars) setBeams(trafficCars[id]);
+  for (const id in policeCars) setBeams(policeCars[id]);
   if (playerCar && playerCar.userData.headSpot) {
     playerCar.userData.headSpot.intensity = night ? 3 : 0;
   }
@@ -4315,7 +4317,8 @@ function createHelicopter() {
 }
 
 function updateHelis(list, state) {
-  const ids = new Set();
+  _heliIds.clear();
+  const ids = _heliIds;
   const phaseBlink = Math.floor(Date.now() / 140) % 2 === 0;
   list.forEach(h => {
     ids.add(h.id);
@@ -4373,9 +4376,9 @@ function updateHelis(list, state) {
     }
     u.phase = h.phase;
   });
-  Object.keys(heliObjs).forEach(id => {
+  for (const id in heliObjs) {
     if (!ids.has(id)) { scene.remove(heliObjs[id]); heliObjs[id].traverse(m => { if (m.geometry) m.geometry.dispose(); }); delete heliObjs[id]; }
-  });
+  }
 }
 const CONSTANTS_HELI_TARGET = 1.2;   // igual que HELI_TARGET_DISTANCE del servidor
 
@@ -4596,7 +4599,8 @@ function updateTanks(tanks, shells, state) {
     TS.treadL.offset.x -= sp;
     TS.treadR.offset.x += sp;
   }
-  const ids = new Set();
+  _tankIds.clear();
+  const ids = _tankIds;
   tanks.forEach(k => {
     ids.add(k.id);
     let o = tankObjs[k.id];
@@ -4639,12 +4643,13 @@ function updateTanks(tanks, shells, state) {
     if (u.recoil > 0) { u.recoil = Math.max(0, u.recoil - 0.06); u.barrel.position.z = 0.85 - 0.4 * u.recoil; if (u.recoil < 0.6) u.flash.visible = false; }
     u.phase = k.phase;
   });
-  Object.keys(tankObjs).forEach(id => {
+  for (const id in tankObjs) {
     if (!ids.has(id)) { scene.remove(tankObjs[id]); tankObjs[id].traverse(m => { if (m.geometry) m.geometry.dispose(); }); delete tankObjs[id]; }
-  });
+  }
 
   // Proyectiles
-  const sids = new Set();
+  _shellIds.clear();
+  const sids = _shellIds;
   shells.forEach(h => {
     sids.add(h.id);
     let o = shellObjs[h.id];
@@ -4652,21 +4657,31 @@ function updateTanks(tanks, shells, state) {
     o.position.set(h.x * 2.5, -0.1, -h.y);
     o.userData.last = { x: h.x, y: h.y };
   });
-  Object.keys(shellObjs).forEach(id => {
+  for (const id in shellObjs) {
     if (!sids.has(id)) {
       const last = shellObjs[id].userData.last;
       // desaparecio cerca del jugador y en su carril = impacto: explosion (si lo evita no pasa nada)
       if (last && last.y < 3 && Math.abs(last.x - px) < 0.2 && !state.player.isJumping) fxExplosion(last.x * 2.5, -0.2, -0.2);
       scene.remove(shellObjs[id]); shellObjs[id].traverse(m => { if (m.geometry) m.geometry.dispose(); }); delete shellObjs[id];
     }
-  });
+  }
 }
 
+
+// v3.16: caches para no asignar en cada fotograma (menos presion sobre el recolector de basura
+// en el movil). Los elementos del HUD son estaticos en screen.html; cielo/estrellas se re-buscan
+// si dejan de estar en la escena. Los Sets se reutilizan con clear(). Se declaran antes del
+// primer uso en tiempo de ejecucion (animate arranca al final del archivo).
+let _pauseOverlayEl = null, _nitroFillEl = null, _healthFillEl = null, _heatFillEl = null, _heatLevelEl = null, _scoreEl = null;
+let _skyObj = null, _starsObj = null;
+const _trafficIds = new Set(), _policeIds = new Set(), _nitroIds = new Set(), _healthIds = new Set();
+const _heliIds = new Set(), _tankIds = new Set(), _shellIds = new Set();
 
 function updateScene(state) {
   if (!state) return;
 
-  const pauseOverlay = document.getElementById('pauseOverlay');
+  if (!_pauseOverlayEl) _pauseOverlayEl = document.getElementById('pauseOverlay');
+  const pauseOverlay = _pauseOverlayEl;
   if (state.paused) {
     pauseOverlay.style.display = 'block';
   } else {
@@ -4705,7 +4720,8 @@ function updateScene(state) {
   }
 
   // --- TRÁFICO ---
-  const trafficIds = new Set();
+  _trafficIds.clear();
+  const trafficIds = _trafficIds;
   state.traffic.forEach(t => {
     trafficIds.add(t.id);
     if (!trafficCars[t.id]) {
@@ -4727,15 +4743,16 @@ function updateScene(state) {
     }
     trackVehicle(trafficCars[t.id], t.x, t.y, worldSpeed);
   });
-  Object.keys(trafficCars).forEach(id => {
+  for (const id in trafficCars) {
     if (!trafficIds.has(id)) {
       scene.remove(trafficCars[id]);
       delete trafficCars[id];
     }
-  });
+  }
 
   // --- POLICÍA ---
-  const policeIds = new Set();
+  _policeIds.clear();
+  const policeIds = _policeIds;
   state.police.forEach(p => {
     policeIds.add(p.id);
     if (!policeCars[p.id]) {
@@ -4744,19 +4761,20 @@ function updateScene(state) {
     }
     trackVehicle(policeCars[p.id], p.x, p.y, worldSpeed);
   });
-  Object.keys(policeCars).forEach(id => {
+  for (const id in policeCars) {
     if (!policeIds.has(id)) {
       scene.remove(policeCars[id]);
       delete policeCars[id];
     }
-  });
+  }
 
   // --- HELICOPTEROS ---
   updateHelis(state.helis || [], state);
   updateTanks(state.tanks || [], state.shells || [], state);
 
   // --- BOMBONITAS ---
-  const nitroIds = new Set();
+  _nitroIds.clear();
+  const nitroIds = _nitroIds;
   state.nitroPicks.forEach(n => {
     nitroIds.add(n.id);
     if (!nitroPicks[n.id]) {
@@ -4767,15 +4785,16 @@ function updateScene(state) {
     nitroPicks[n.id].position.z = -n.y;
     nitroPicks[n.id].rotation.y += 0.1;
   });
-  Object.keys(nitroPicks).forEach(id => {
+  for (const id in nitroPicks) {
     if (!nitroIds.has(id)) {
       scene.remove(nitroPicks[id]);
       delete nitroPicks[id];
     }
-  });
+  }
 
   // --- CAJAS DE SALUD ---
-  const healthIds = new Set();
+  _healthIds.clear();
+  const healthIds = _healthIds;
   const healthArray = state.healthPicks || [];
   healthArray.forEach(h => {
     healthIds.add(h.id);
@@ -4788,12 +4807,12 @@ function updateScene(state) {
     healthPicks[h.id].rotation.y += 0.05;
     healthPicks[h.id].position.y = Math.sin(Date.now() * 0.005) * 0.1 + 0.2;
   });
-  Object.keys(healthPicks).forEach(id => {
+  for (const id in healthPicks) {
     if (!healthIds.has(id)) {
       scene.remove(healthPicks[id]);
       delete healthPicks[id];
     }
-  });
+  }
 
   // --- PAISAJES POR TRAMOS (terreno, siluetas, portico, reglas por bioma) ---
   updateBiomes(worldSpeed);
@@ -4803,8 +4822,8 @@ function updateScene(state) {
 
   // --- DETALLES DE COCHES (ruedas, sirenas, luces de noche) ---
   spinCarWheels(playerCar, worldSpeed);
-  Object.keys(trafficCars).forEach(id => spinCarWheels(trafficCars[id], trafficCars[id].userData.groundSpeed));
-  Object.keys(policeCars).forEach(id => spinCarWheels(policeCars[id], policeCars[id].userData.groundSpeed));
+  for (const id in trafficCars) spinCarWheels(trafficCars[id], trafficCars[id].userData.groundSpeed);
+  for (const id in policeCars) spinCarWheels(policeCars[id], policeCars[id].userData.groundSpeed);
 
   // Sombra de contacto del jugador: se queda en el asfalto y se difumina al saltar
   const pblob = playerCar.userData.blob;
@@ -4815,16 +4834,16 @@ function updateScene(state) {
   }
 
   const sirenPhase = Math.floor(Date.now() / 160) % 2 === 0;
-  Object.keys(policeCars).forEach(id => {
+  for (const id in policeCars) {
     const s = policeCars[id].userData.siren;
-    if (!s) return;
+    if (!s) continue;
     s.redMat.emissiveIntensity = sirenPhase ? 2.5 : 0.15;
     s.blueMat.emissiveIntensity = sirenPhase ? 0.15 : 2.5;
     s.haloRed.visible = sirenPhase;
     s.haloBlue.visible = !sirenPhase;
     s.lampL.emissiveIntensity = sirenPhase ? 2.8 : 0.3;      // faros alternados (wig-wag)
     s.lampR.emissiveIntensity = sirenPhase ? 0.3 : 2.8;
-  });
+  }
 
   applyCarNightLights(state.heatLevel >= 3);
   updateVehicleFlashers();
@@ -4889,15 +4908,13 @@ function updateScene(state) {
   trafficLights.forEach(t => {
     t.position.z += worldSpeed;
   });
-  const remainingLights = [];
-  trafficLights.forEach(t => {
-    if (t.position.z > 20) {
-      scene.remove(t);
-    } else {
-      remainingLights.push(t);
+  // en sitio y hacia atras: no se crea un array nuevo en cada fotograma
+  for (let i = trafficLights.length - 1; i >= 0; i--) {
+    if (trafficLights[i].position.z > 20) {
+      scene.remove(trafficLights[i]);
+      trafficLights.splice(i, 1);
     }
-  });
-  trafficLights = remainingLights;
+  }
 
   // Spawns dinámicos
   buildingSpawnTimer += worldSpeed;
@@ -4932,8 +4949,9 @@ function updateScene(state) {
   });
 
   // --- CIELO ---
-  const sky = scene.getObjectByName('sky');
-  const starsObj = scene.getObjectByName('stars');
+  if (!_skyObj || !_skyObj.parent) _skyObj = scene.getObjectByName('sky');
+  if (!_starsObj || !_starsObj.parent) _starsObj = scene.getObjectByName('stars');
+  const sky = _skyObj, starsObj = _starsObj;
   if (state.heatLevel >= 4) {
     scene.background.setHex(0x050510);
     scene.fog.color.setHex(0x0a0a1a);
@@ -4955,11 +4973,18 @@ function updateScene(state) {
   applySnowTint(state.heatLevel);
 
   // --- HUD ---
-  document.getElementById('nitroBar').firstElementChild.style.width = state.player.nitro + '%';
-  document.getElementById('healthBar').firstElementChild.style.width = state.player.health + '%';
-  document.getElementById('heatBar').firstElementChild.style.width = state.heat + '%';
-  document.getElementById('heatLevel').textContent = 'Nivel ' + state.heatLevel;
-  document.getElementById('score').textContent = 'Puntos: ' + Math.floor(state.player.score);
+  if (!_nitroFillEl) {
+    _nitroFillEl = document.getElementById('nitroBar').firstElementChild;
+    _healthFillEl = document.getElementById('healthBar').firstElementChild;
+    _heatFillEl = document.getElementById('heatBar').firstElementChild;
+    _heatLevelEl = document.getElementById('heatLevel');
+    _scoreEl = document.getElementById('score');
+  }
+  _nitroFillEl.style.width = state.player.nitro + '%';
+  _healthFillEl.style.width = state.player.health + '%';
+  _heatFillEl.style.width = state.heat + '%';
+  _heatLevelEl.textContent = 'Nivel ' + state.heatLevel;
+  _scoreEl.textContent = 'Puntos: ' + Math.floor(state.player.score);
 
   // --- Cámara ---
   const cameraHeight = 3 + (currentJumpHeight * 0.5);
@@ -5014,12 +5039,14 @@ function pumpStateQueue() {
 }
 
 // ------------------------------------------------------------
-// CALIDAD ADAPTATIVA (v3.3): si el equipo no llega a ~40 FPS baja un nivel de calidad solo (nunca sube sola).
+// CALIDAD ADAPTATIVA (v3.3, v3.16): si el equipo no llega a ~40 FPS baja un nivel de calidad solo;
+// si sobra rendimiento (promedio < 16 ms, mas de ~62 FPS, sostenido) vuelve a subir un nivel, hasta el
+// nivel inicial (movil 1, escritorio 0) y solo si el nivel actual lo puso el gobernador (no el usuario con Q).
 //   0 completa | 1 sombras 1024 sin suavizar | 2 + resolucion 75% | 3 sin sombras + resolucion 60%
 // La tecla Q cambia de nivel a mano (0 -> 1 -> 2 -> 3 -> 0).
 // ------------------------------------------------------------
 const QUALITY_NAMES = ['COMPLETA', 'MEDIA', 'BAJA', 'MINIMA'];
-const perfGov = { level: 0, frames: 0, sum: 0, last: 0, lastChange: 0, runStart: 0, toast: null, toastTimer: null };
+const perfGov = { level: 0, frames: 0, sum: 0, last: 0, lastChange: 0, runStart: 0, toast: null, toastTimer: null, startLevel: IS_TOUCH ? 1 : 0, auto: false };
 
 function applyQuality(level) {
   perfGov.level = level;
@@ -5027,7 +5054,9 @@ function applyQuality(level) {
   const shadowsOn = level < 3;
   if (dir) {
     dir.castShadow = shadowsOn;
-    const size = level === 0 ? 2048 : 1024;
+    // v3.16: en tactil el mapa es 512 (antes 1024): el pase de sombras es ~la mitad del coste
+    // de cada fotograma y a 512 sigue viendose bien en una pantalla pequena. Escritorio sin cambios.
+    const size = level === 0 ? 2048 : IS_TOUCH ? 512 : 1024;
     if (dir.shadow.mapSize.x !== size) {
       dir.shadow.mapSize.set(size, size);
       if (dir.shadow.map) { dir.shadow.map.dispose(); dir.shadow.map = null; }
@@ -5038,7 +5067,9 @@ function applyQuality(level) {
     renderer.shadowMap.type = type;
     scene.traverse((o) => { if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(m => { m.needsUpdate = true; }); } });
   }
-  const base = IS_TOUCH ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;   // movil: pantalla nitida; el gobernador baja la resolucion si no llega a ~40 FPS
+  // v3.16: pixelRatio base 1.0 en movil y escritorio. En movil era min(dpr,1.5): la mayor carga de
+  // render (hasta 2.25x pixeles); a 1.0 sigue nitido y el gobernador baja mas (0.75 / 0.6) si hace falta.
+  const base = 1;
   renderer.setPixelRatio(base * (level >= 3 ? 0.6 : level === 2 ? 0.75 : 1));
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
@@ -5061,6 +5092,7 @@ function showQualityToast(text) {
 
 function setQuality(level, auto) {
   applyQuality(level);
+  perfGov.auto = !!auto;   // true solo si el nivel lo puso el gobernador: asi nunca sube por encima de un nivel que el usuario eligio con Q
   perfGov.frames = 0; perfGov.sum = 0;
   perfGov.lastChange = performance.now();
   showQualityToast('Calidad ' + QUALITY_NAMES[level] + (auto ? ' (automatica)' : '') + (level < 3 ? '  ·  Q para cambiar' : '  ·  Q = volver a completa'));
@@ -5082,6 +5114,10 @@ function perfGovernor(now) {
     const avg = g.sum / g.frames;
     g.frames = 0; g.sum = 0;
     if (avg > 25 && g.level < 3) setQuality(g.level + 1, true);   // por debajo de ~40 FPS
+    // v3.16: sobra rendimiento (mas de ~62 FPS sostenidos): recupera un nivel, hasta el inicial.
+    // El margen es amplio (16 ms para subir frente a 25 ms para bajar) y hay 4 s de pausa tras cada
+    // cambio, para no oscilar. Solo si el nivel actual lo puso el gobernador (g.auto).
+    else if (avg < 16 && g.level > g.startLevel && g.auto) setQuality(g.level - 1, true);
   }
 }
 
@@ -6111,7 +6147,7 @@ socket.on('disconnect', () => { adToast('Conexion perdida. Reconectando...', 600
 // ============================================================
 initThree();
 loadGLBCars();   // modelos 3D reales (Kenney Car Kit): si fallan, el juego sigue con los procedurales
-if (IS_TOUCH) applyQuality(1);      // los moviles empiezan con sombras mas ligeras; el gobernador sigue ajustando solo
+if (IS_TOUCH) applyQuality(perfGov.startLevel);   // los moviles empiezan en nivel 1 (sombras mas ligeras); el gobernador sigue ajustando solo
 animate();
 
 // Diagnostico en cualquier dispositivo: abre la pagina con ?diag=1 (FPS, estados del servidor por segundo, ping)
